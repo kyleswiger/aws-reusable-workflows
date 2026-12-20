@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.2](https://github.com/kyleswiger/aws-reusable-workflows/compare/v1.2.1...v1.2.2) (2026-12-20)
+
+
+### Bug Fixes
+
+* implement-lane guardrails, pinned flyctl action, preview sweeper ([#13](https://github.com/kyleswiger/aws-reusable-workflows/issues/13)) ([4338caa](https://github.com/kyleswiger/aws-reusable-workflows/commit/4338caa39be7ccc7a5c30847094436b0e9c87d74))
+
 ## [1.2.1](https://github.com/kyleswiger/aws-reusable-workflows/compare/v1.2.0...v1.2.1) (2026-11-10)
 
 
