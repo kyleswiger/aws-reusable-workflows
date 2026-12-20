@@ -7,6 +7,8 @@
 #   - Open PRs, PRs the lookup cannot resolve, and anything not matching
 #     those patterns are left alone.
 #   - dry-run defaults to true: it prints what it would delete and stops.
+#     The script deletes only on the exact value "false", and any failed
+#     listing aborts before the first delete.
 # S3 prefixes (previews/pr-<N>/) and ECR tags (preview-pr-<N>) carry no tags,
 # so they are only swept inside the caller's own preview bucket / ECR repo;
 # set sweep-s3: false if the bucket is shared with another repository.

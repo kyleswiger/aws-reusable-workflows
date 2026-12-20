@@ -116,7 +116,9 @@ It is safe by construction:
   `repo=<owner/repo>` (preview-deploy.yml sets both at create time).
 - Open PRs, PRs the lookup cannot resolve, and anything else are kept.
 - `dry-run` defaults to `true`: it prints the plan (also to the job summary)
-  and deletes nothing. Flip it once the plan looks right.
+  and deletes nothing. Only the exact value `false` deletes; anything else is
+  a dry run. Any failed listing (e.g. a missing IAM permission) aborts the
+  run before the first delete.
 - S3 prefixes and ECR tags carry no tags, so they are swept only within the
   caller's own `preview-bucket` / `ecr-repository`. Set `sweep-s3: false` if
   the bucket is shared with another repository.
@@ -126,6 +128,9 @@ Extra CI-role permissions beyond the substrate's `ci_policy_statements`:
 on the preview Lambda ARNs, and, with `ecr-repository`, `ecr:ListImages` +
 `ecr:BatchDeleteImage` on that repository.
 
+Start in dry-run (as below), read a few job summaries, then opt in to live
+deletion explicitly.
+
 ```yaml
 # .github/workflows/preview-sweep.yml
 name: PR Preview Sweep
@@ -133,10 +138,6 @@ on:
   schedule:
     - cron: '17 6 * * 1'   # weekly
   workflow_dispatch:
-    inputs:
-      dry-run:
-        type: boolean
-        default: true
 
 permissions:
   id-token: write
@@ -152,8 +153,24 @@ jobs:
       preview-bucket: myapp-previews-abc123
       distribution-id: E2ABCDEF123456
       name-prefix: myapp
-      # Manual runs default to a dry run; scheduled runs delete. Hard-code
-      # `true` here for the first few weeks if you want to watch it first.
+      dry-run: true   # prints the plan only
+```
+
+Opt-in to live deletion: set `dry-run: false`. To keep manual runs
+previewable while the schedule deletes, add a dispatch input instead:
+
+```yaml
+on:
+  schedule:
+    - cron: '17 6 * * 1'
+  workflow_dispatch:
+    inputs:
+      dry-run:
+        type: boolean
+        default: true
+# ...
+    with:
+      # schedule: false (deletes); manual run: the checkbox, default dry run
       dry-run: ${{ github.event_name == 'workflow_dispatch' && inputs.dry-run }}
 ```
 

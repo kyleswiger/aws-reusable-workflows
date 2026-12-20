@@ -16,17 +16,23 @@
 #   ECR_REPOSITORY    optional; empty skips image tags
 #   REPO              owner/repo (sweep: required; matched against the repo tag)
 #   SWEEP_S3          sweep only: "true" (default) also sweeps S3 prefixes
-#   DRY_RUN           "true" prints what would be deleted and deletes nothing
+#   DRY_RUN           deletes only when exactly "false"; any other value
+#                     (unset, "true", "True", "1", "yes", "") is a dry run
 #
-# Sweep safety: a PR number is acted on only when `gh pr view` positively
-# reports CLOSED or MERGED; OPEN, unknown or lookup errors keep everything.
+# Sweep safety: every listing finishes before the first delete, and any
+# listing failure aborts the run. A PR number is acted on only when
+# `gh pr view` reports exactly CLOSED or MERGED; OPEN, unknown output or
+# lookup errors keep everything.
 # A Lambda is a candidate only if its name is exactly
 # <NAME_PREFIX>-preview-pr-<digits> AND its tags say preview=pr-<same N> and
 # repo=<REPO>. S3 prefixes and ECR tags carry no tags, so they are swept only
 # inside the caller's own preview bucket / ECR repository.
 set -euo pipefail
+# A failing aws call inside $(...) must abort the run, not yield an empty list.
+shopt -s inherit_errexit
 
-DRY_RUN="${DRY_RUN:-true}"
+# Fail safe: anything but the exact string "false" means dry run.
+if [ "${DRY_RUN-}" = "false" ]; then DRY_RUN=false; else DRY_RUN=true; fi
 NAME_PREFIX="${NAME_PREFIX:-}"
 ECR_REPOSITORY="${ECR_REPOSITORY:-}"
 SWEEP_S3="${SWEEP_S3:-true}"

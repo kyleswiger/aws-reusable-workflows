@@ -20,11 +20,16 @@ export CALLS
 #   myapp-preview-pr-5x  name not <prefix>-preview-pr-N -> keep
 #   other-preview-pr-6   closed PR, other prefix        -> never listed by prefix query; keep
 #   myapp-preview-pr-7   PR lookup fails                -> keep
-#   S3 previews/pr-1/ (closed), pr-2/ (open), pr-8/ (merged, no lambda), junk/
+#   S3 previews/pr-1/ (closed), pr-2/ (open), pr-8/ (merged, no lambda), junk/,
+#      pr-9/ (gh exits 0 but prints junk -> keep)
 #   ECR preview-pr-1, preview-pr-2, latest
 cat > "$WORK/bin/aws" <<'EOF'
 #!/usr/bin/env bash
 echo "aws $*" >> "$CALLS"
+# FAIL_ON="<service> <op>" makes that call fail like an AccessDenied would.
+if [ -n "${FAIL_ON:-}" ] && [ "$1 $2" = "$FAIL_ON" ]; then
+  echo "An error occurred (AccessDeniedException)" >&2; exit 254
+fi
 case "$1 $2" in
   "lambda list-functions")
     # Honour the starts_with() prefix in --query like the real CLI would.
@@ -45,7 +50,7 @@ case "$1 $2" in
       *) echo '{"Tags":{}}' ;;
     esac ;;
   "lambda get-function") exit 0 ;;
-  "s3api list-objects-v2") printf 'previews/pr-1/\tpreviews/pr-2/\tpreviews/junk/\tpreviews/pr-8/\n' ;;
+  "s3api list-objects-v2") printf 'previews/pr-1/\tpreviews/pr-2/\tpreviews/junk/\tpreviews/pr-8/\tpreviews/pr-9/\n' ;;
   "ecr list-images") printf 'preview-pr-1\tpreview-pr-2\tlatest\n' ;;
   *) exit 0 ;;
 esac
@@ -55,6 +60,7 @@ cat > "$WORK/bin/gh" <<'EOF'
 echo "gh $*" >> "$CALLS"
 case "$3" in
   1) echo CLOSED ;; 2) echo OPEN ;; 3|4|8) echo MERGED ;; 6) echo CLOSED ;;
+  9) echo "<html>rate limited, CLOSED soon</html>" ;;   # exit 0, junk output
   *) echo "GraphQL: Could not resolve to a PullRequest" >&2; exit 1 ;;
 esac
 EOF
@@ -97,7 +103,26 @@ check "never touches other prefix"      absent "other-preview" "$m"
 check "never touches unknown PR 7"      absent "pr-7([^0-9]|$)" "$m"
 check "does not delete PR 8 lambda (none listed)" absent "myapp-preview-pr-8" "$m"
 check "ignores non-preview ECR tag"     absent "imageTag=latest" "$m"
+check "gh junk output (exit 0) keeps PR 9" absent "pr-9([^0-9]|$)" "$m"
 check "never looks up PR 3/4 (tags rejected before gh)" absent "^gh pr view (3|4|5) " "$(cat "$CALLS")"
+
+# 2b. any DRY_RUN value other than exactly "false" is a dry run
+for v in True 1 yes "" TRUE FALSE " false"; do
+  : > "$CALLS"
+  DRY_RUN="$v" bash "$SCRIPT" sweep >/dev/null 2>&1
+  check "DRY_RUN='$v' makes no mutating calls" test -z "$(mutations)"
+done
+: > "$CALLS"
+env -u DRY_RUN bash "$SCRIPT" sweep >/dev/null 2>&1
+check "unset DRY_RUN makes no mutating calls" test -z "$(mutations)"
+
+# 2c. a failed listing stops the run before any delete
+for op in "lambda list-functions" "lambda list-tags" "s3api list-objects-v2" "ecr list-images"; do
+  : > "$CALLS"
+  if FAIL_ON="$op" DRY_RUN=false bash "$SCRIPT" sweep >/dev/null 2>&1; then rc=0; else rc=$?; fi
+  check "failed '$op' exits non-zero"      test "$rc" -ne 0
+  check "failed '$op' deletes nothing"     test -z "$(mutations)"
+done
 
 # 3. SWEEP_S3=false leaves S3 alone
 : > "$CALLS"
