@@ -70,14 +70,14 @@ jobs:
       cancel-in-progress: false
     steps:
       # Fetch this repo's script at the exact commit the caller pinned.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           repository: kyleswiger/aws-reusable-workflows
           ref: ${{ job.workflow_sha }}
           path: .tooling
 
       - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@v6
         with:
           role-to-assume: ${{ secrets.AWS_GITHUB_ACTIONS_ROLE_ARN }}
           aws-region: ${{ inputs.aws-region }}

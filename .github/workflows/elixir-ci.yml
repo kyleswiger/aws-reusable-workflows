@@ -172,8 +172,8 @@ jobs:
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
         with:
           repository: kyleswiger/aws-reusable-workflows
           ref: ${{ job.workflow_sha }}
@@ -193,8 +193,8 @@ jobs:
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
         with:
           repository: kyleswiger/aws-reusable-workflows
           ref: ${{ job.workflow_sha }}
@@ -214,8 +214,8 @@ jobs:
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
         with:
           repository: kyleswiger/aws-reusable-workflows
           ref: ${{ job.workflow_sha }}
@@ -259,8 +259,8 @@ jobs:
     env:
       MIX_ENV: ${{ inputs.lint-mix-env }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
         with:
           repository: kyleswiger/aws-reusable-workflows
           ref: ${{ job.workflow_sha }}
@@ -283,8 +283,8 @@ jobs:
     env:
       MIX_ENV: ${{ inputs.lint-mix-env }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
         with:
           repository: kyleswiger/aws-reusable-workflows
           ref: ${{ job.workflow_sha }}
@@ -317,8 +317,8 @@ jobs:
     env:
       MIX_ENV: ${{ inputs.lint-mix-env }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
         with:
           repository: kyleswiger/aws-reusable-workflows
           ref: ${{ job.workflow_sha }}
@@ -356,8 +356,8 @@ jobs:
           --health-cmd pg_isready --health-interval 5s
           --health-timeout 5s --health-retries 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
         with:
           repository: kyleswiger/aws-reusable-workflows
           ref: ${{ job.workflow_sha }}
@@ -405,8 +405,8 @@ jobs:
     env:
       MIX_ENV: ${{ inputs.lint-mix-env }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
         with:
           repository: kyleswiger/aws-reusable-workflows
           ref: ${{ job.workflow_sha }}
@@ -430,7 +430,7 @@ jobs:
       # the slowest step in the whole pipeline).
       - name: Save PLT
         if: steps.beam.outputs.plt-cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ${{ inputs.working-directory }}/${{ inputs.plt-path }}
           key: ${{ steps.beam.outputs.plt-cache-key }}
