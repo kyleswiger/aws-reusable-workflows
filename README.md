@@ -188,7 +188,12 @@ repo's ruleset and your review remain the gate. Runs are capped by
 `max-turns`. Pair it with `templates/ISSUE_TEMPLATE/agent-task.yml` so every
 agent run starts from testable acceptance criteria.
 
-Guardrails (safe to wire on a public repo):
+Guardrails. These limit accidental damage and casual prompt injection; they
+are **not a sandbox**. `Write` plus the allowed test runners (`pytest`,
+`npm run`, `mix`) let the agent write and execute arbitrary code with the
+job's git credentials and token. The real boundary is the branch ruleset on
+the default branch plus human PR review. Applying the label means vouching
+for the issue's **raw source**, not just what GitHub renders.
 
 - **Labeller must have write access.** The actor who applied the label
   (`github.event.sender`) is checked with
@@ -196,15 +201,24 @@ Guardrails (safe to wire on a public repo):
   write/maintain/admin ends the run green without starting the agent.
 - **Only trusted comments reach the agent.** A prior step builds the agent's
   input from the issue title/body plus comments whose `author_association` is
-  `OWNER`, `MEMBER` or `COLLABORATOR`; the agent is not allowed to run
-  `gh issue view` or `gh api`, so a stranger's comment cannot steer it. On an
+  `OWNER`, `MEMBER` or `COLLABORATOR`; the agent's allowlist has no
+  `gh issue view` or `gh api`, so a drive-by comment is not fed to it. On an
   `issues` event the body is the label-time snapshot from the event payload,
-  so it cannot be swapped after you read it. Labelling an outsider's issue
-  still vouches for its body: read it first.
+  so it cannot be swapped after you read it.
+- **Hidden text is stripped.** GitHub hides `<!-- … -->` when rendering (an
+  unclosed `<!--` hides everything after it), so HTML comments are removed
+  from the body and every included comment before the agent sees them. Other
+  markup that renders invisibly is not stripped: read the raw source
+  (`gh issue view <n>`) of anything you did not write before labelling it.
+- **Issue text is fenced.** It is wrapped in per-run random BEGIN/END markers,
+  so the body cannot fake the end of the quoted section. Context is capped at
+  100 000 bytes (an action input travels as one environment variable); the
+  agent is told when it was truncated.
 - **git is allowlisted per subcommand.** `Bash(git:*)` is gone; the only push
-  permitted is the exact `git push -u origin <branch-prefix><issue>` (no
-  force, no other refs). A caller that widens this via `extra-allowed-tools`
-  owns that risk.
+  entry is the exact `git push -u origin <branch-prefix><issue>`. This stops
+  an agent from force-pushing by mistake; it does not stop code the agent
+  runs through a test runner. A caller that widens the list via
+  `extra-allowed-tools` owns that risk.
 - **Runs queue per issue, not per repo.** GitHub keeps only one *pending* run
   per concurrency group, so the old repo-wide group silently dropped the
   middle issue of a three-label burst. Different issues now run in parallel
@@ -212,6 +226,15 @@ Guardrails (safe to wire on a public repo):
   `concurrency: { group: claude-implement-${{ github.repository }}, cancel-in-progress: false }`
   to the calling job, accepting that a burst keeps only the newest pending
   run (re-apply the label to retry a dropped one).
+
+Stated limits:
+
+- `MEMBER` and `COLLABORATOR` do not imply write access: an org member or a
+  read/triage collaborator can comment, and their comments are included. If
+  that matters, keep agent issues on repos where every member is trusted.
+- `show_full_output: true` puts the agent's full transcript in the Actions
+  log. On a public repo that log is public: never put secrets or private
+  context in an agent issue.
 
 ### Caller example — implement
 
