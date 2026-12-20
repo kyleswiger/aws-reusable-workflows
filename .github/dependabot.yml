@@ -1,0 +1,18 @@
+# Keep the actions these reusable workflows call current. Consumers inherit
+# whatever versions ship in the next release, so bumps land as one grouped
+# weekly PR to review rather than a trickle. SHA-pinned actions (e.g.
+# setup-flyctl in fly-deploy.yml) are bumped SHA-to-SHA with the version
+# comment updated.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directories:
+      - "/"
+      - "/.github/actions/*"
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: "chore(deps)"
