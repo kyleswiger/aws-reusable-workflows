@@ -128,9 +128,34 @@ has its own ruleset).
 
 `claude-implement.yml` turns a labelled issue into a pull request with Claude
 Code on the Max subscription (OAuth token). It never merges or deploys; the
-repo's ruleset and your review remain the gate. Runs are serialised per repo
-and capped by `max-turns`. Pair it with `templates/ISSUE_TEMPLATE/agent-task.yml`
-so every agent run starts from testable acceptance criteria.
+repo's ruleset and your review remain the gate. Runs are capped by
+`max-turns`. Pair it with `templates/ISSUE_TEMPLATE/agent-task.yml` so every
+agent run starts from testable acceptance criteria.
+
+Guardrails (safe to wire on a public repo):
+
+- **Labeller must have write access.** The actor who applied the label
+  (`github.event.sender`) is checked with
+  `GET /repos/{repo}/collaborators/{user}/permission`; anything below
+  write/maintain/admin ends the run green without starting the agent.
+- **Only trusted comments reach the agent.** A prior step builds the agent's
+  input from the issue title/body plus comments whose `author_association` is
+  `OWNER`, `MEMBER` or `COLLABORATOR`; the agent is not allowed to run
+  `gh issue view` or `gh api`, so a stranger's comment cannot steer it. On an
+  `issues` event the body is the label-time snapshot from the event payload,
+  so it cannot be swapped after you read it. Labelling an outsider's issue
+  still vouches for its body: read it first.
+- **git is allowlisted per subcommand.** `Bash(git:*)` is gone; the only push
+  permitted is the exact `git push -u origin <branch-prefix><issue>` (no
+  force, no other refs). A caller that widens this via `extra-allowed-tools`
+  owns that risk.
+- **Runs queue per issue, not per repo.** GitHub keeps only one *pending* run
+  per concurrency group, so the old repo-wide group silently dropped the
+  middle issue of a three-label burst. Different issues now run in parallel
+  (each one bills the subscription). To serialise repo-wide anyway, add
+  `concurrency: { group: claude-implement-${{ github.repository }}, cancel-in-progress: false }`
+  to the calling job, accepting that a burst keeps only the newest pending
+  run (re-apply the label to retry a dropped one).
 
 ### Caller example — implement
 
