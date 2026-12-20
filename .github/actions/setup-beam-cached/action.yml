@@ -95,7 +95,7 @@ runs:
         echo "OTP $otp / Elixir $ex" >> "$GITHUB_STEP_SUMMARY"
 
     - name: Cache deps and _build
-      uses: actions/cache@v4
+      uses: actions/cache@v6
       with:
         path: |
           ${{ inputs.working-directory }}/deps
@@ -107,7 +107,7 @@ runs:
     - name: Restore dialyzer PLT
       if: inputs.plt == 'true'
       id: plt
-      uses: actions/cache/restore@v4
+      uses: actions/cache/restore@v6
       with:
         path: ${{ inputs.working-directory }}/${{ inputs.plt-path }}
         key: plt-${{ runner.os }}-otp${{ steps.versions.outputs.otp }}-ex${{ steps.versions.outputs.elixir }}-${{ hashFiles(format('{0}/**/mix.lock', inputs.working-directory)) }}

@@ -18,7 +18,7 @@ jobs:
           release-type: simple
 
       # Consumers pin `@v1` to track the latest release without manual bumps.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         if: ${{ steps.rp.outputs.release_created }}
         with:
           # The tag release-please just cut is not in a default shallow clone.

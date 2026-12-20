@@ -119,7 +119,7 @@ jobs:
     # level, so third-party actions (setup-flyctl, docker/login-action) never
     # see it in their environment.
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # Pinned by SHA: this workflow runs next to a deploy token.
       - uses: superfly/flyctl-actions/setup-flyctl@ed8efb33836e8b2096c7fd3ba1c8afe303ebbff1 # 1.6
@@ -128,7 +128,7 @@ jobs:
 
       - name: Login to GHCR (pull)
         if: inputs.ghcr-login
-        uses: docker/login-action@v3
+        uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}

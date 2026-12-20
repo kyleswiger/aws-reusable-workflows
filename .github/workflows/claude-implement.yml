@@ -160,7 +160,7 @@ jobs:
 
       - name: Checkout repository
         if: steps.gate.outputs.allowed == 'true'
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           # Full history: the agent reads git log/blame to match conventions.
           fetch-depth: 0
