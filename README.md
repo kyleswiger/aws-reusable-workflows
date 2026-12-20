@@ -30,6 +30,9 @@ couple of minutes.
 - E2E: optionally runs Playwright against the live preview URL after deploy.
 - Cleanup: PR close deletes the Lambda, S3 prefix, and preview image tag; the
   substrate's S3 lifecycle rule is the backstop.
+- Sweep: `preview-sweep.yml` is the janitor for previews whose close-time
+  cleanup never ran (a cancelled cleanup job once leaked a preview Lambda for
+  2.5 months). See [Caller example — sweep](#caller-example--sweep).
 
 ### Caller example — deploy
 
@@ -99,6 +102,59 @@ jobs:
       preview-bucket: myapp-previews-abc123
       distribution-id: E2ABCDEF123456
       name-prefix: myapp
+```
+
+### Caller example — sweep
+
+`preview-sweep.yml` lists this repo's preview resources, looks up each PR with
+`gh pr view`, and deletes only those whose PR is `CLOSED` or `MERGED`, using
+the same deletion code as `preview-cleanup.yml` (`scripts/preview-sweep.sh`).
+It is safe by construction:
+
+- A Lambda is a candidate only if it is named exactly
+  `<name-prefix>-preview-pr-<N>` **and** tagged `preview=pr-<N>` and
+  `repo=<owner/repo>` (preview-deploy.yml sets both at create time).
+- Open PRs, PRs the lookup cannot resolve, and anything else are kept.
+- `dry-run` defaults to `true`: it prints the plan (also to the job summary)
+  and deletes nothing. Flip it once the plan looks right.
+- S3 prefixes and ECR tags carry no tags, so they are swept only within the
+  caller's own `preview-bucket` / `ecr-repository`. Set `sweep-s3: false` if
+  the bucket is shared with another repository.
+
+Extra CI-role permissions beyond the substrate's `ci_policy_statements`:
+`lambda:ListFunctions` (resource `*`; it cannot be scoped), `lambda:ListTags`
+on the preview Lambda ARNs, and, with `ecr-repository`, `ecr:ListImages` +
+`ecr:BatchDeleteImage` on that repository.
+
+```yaml
+# .github/workflows/preview-sweep.yml
+name: PR Preview Sweep
+on:
+  schedule:
+    - cron: '17 6 * * 1'   # weekly
+  workflow_dispatch:
+    inputs:
+      dry-run:
+        type: boolean
+        default: true
+
+permissions:
+  id-token: write
+  contents: read
+  pull-requests: read
+
+jobs:
+  sweep:
+    uses: kyleswiger/aws-reusable-workflows/.github/workflows/preview-sweep.yml@v1
+    secrets:
+      AWS_GITHUB_ACTIONS_ROLE_ARN: ${{ secrets.AWS_GITHUB_ACTIONS_ROLE_ARN }}
+    with:
+      preview-bucket: myapp-previews-abc123
+      distribution-id: E2ABCDEF123456
+      name-prefix: myapp
+      # Manual runs default to a dry run; scheduled runs delete. Hard-code
+      # `true` here for the first few weeks if you want to watch it first.
+      dry-run: ${{ github.event_name == 'workflow_dispatch' && inputs.dry-run }}
 ```
 
 ## Elixir / BEAM, fly.io and ECS

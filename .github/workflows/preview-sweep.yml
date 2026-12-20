@@ -1,0 +1,96 @@
+# Janitor for preview environments whose PR-close cleanup never ran (a
+# cancelled preview-cleanup job once leaked a preview Lambda for 2.5 months).
+# Lists this repo's preview resources, asks GitHub for each PR's state, and
+# removes only those whose PR is CLOSED or MERGED. Safe by construction:
+#   - Lambdas must be named exactly <name-prefix>-preview-pr-<N> AND be
+#     tagged preview=pr-<N>, repo=<this repo> (as preview-deploy.yml tags them).
+#   - Open PRs, PRs the lookup cannot resolve, and anything not matching
+#     those patterns are left alone.
+#   - dry-run defaults to true: it prints what it would delete and stops.
+# S3 prefixes (previews/pr-<N>/) and ECR tags (preview-pr-<N>) carry no tags,
+# so they are only swept inside the caller's own preview bucket / ECR repo;
+# set sweep-s3: false if the bucket is shared with another repository.
+#
+# Caller requirements:
+#   permissions: { id-token: write, contents: read, pull-requests: read }
+#   trigger:     schedule + workflow_dispatch (see README)
+#   CI role:     the preview role plus lambda:ListFunctions (resource "*"),
+#                lambda:ListTags on the preview Lambdas, and ecr:ListImages +
+#                ecr:BatchDeleteImage when ecr-repository is set.
+name: Preview Sweep
+
+on:
+  workflow_call:
+    inputs:
+      preview-bucket:
+        description: "Preview S3 bucket"
+        required: true
+        type: string
+      distribution-id:
+        description: "Preview CloudFront distribution ID"
+        required: true
+        type: string
+      name-prefix:
+        description: "Site name prefix (sweeps <name-prefix>-preview-pr-<N>); empty skips Lambdas"
+        required: false
+        type: string
+        default: ''
+      ecr-repository:
+        description: "ECR repository holding :preview-pr-<N> tags; empty skips images"
+        required: false
+        type: string
+        default: ''
+      sweep-s3:
+        description: "Also sweep s3://<preview-bucket>/previews/pr-<N>/ prefixes (turn off for a shared bucket)"
+        required: false
+        type: boolean
+        default: true
+      dry-run:
+        description: "Only print what would be deleted"
+        required: false
+        type: boolean
+        default: true
+      aws-region:
+        required: false
+        type: string
+        default: 'us-east-1'
+    secrets:
+      AWS_GITHUB_ACTIONS_ROLE_ARN:
+        required: true
+
+jobs:
+  sweep:
+    name: Sweep Stale Previews
+    runs-on: ubuntu-latest
+    # One sweep per repo at a time; a queued one is redundant.
+    concurrency:
+      group: preview-sweep-${{ github.repository }}
+      cancel-in-progress: false
+    steps:
+      # Fetch this repo's script at the exact commit the caller pinned.
+      - uses: actions/checkout@v4
+        with:
+          repository: kyleswiger/aws-reusable-workflows
+          ref: ${{ job.workflow_sha }}
+          path: .tooling
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_GITHUB_ACTIONS_ROLE_ARN }}
+          aws-region: ${{ inputs.aws-region }}
+
+      - name: Sweep previews of closed PRs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PREVIEW_BUCKET: ${{ inputs.preview-bucket }}
+          DISTRIBUTION_ID: ${{ inputs.distribution-id }}
+          NAME_PREFIX: ${{ inputs.name-prefix }}
+          ECR_REPOSITORY: ${{ inputs.ecr-repository }}
+          SWEEP_S3: ${{ inputs.sweep-s3 }}
+          DRY_RUN: ${{ inputs.dry-run }}
+        run: |
+          set -euo pipefail
+          bash .tooling/scripts/preview-sweep.sh sweep | tee "$RUNNER_TEMP/sweep.log"
+          { echo "### Preview sweep (dry-run: $DRY_RUN)"; echo '```'; cat "$RUNNER_TEMP/sweep.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

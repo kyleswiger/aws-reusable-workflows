@@ -1,7 +1,8 @@
 # Tear down a PR's preview environment when the PR closes: the per-PR Lambda
 # (+ Function URL), the S3 prefix, the CloudFront cache entries, and the
 # preview image tag (container backends). The preview-substrate's S3 lifecycle
-# rule is the backstop if this never runs.
+# rule is the backstop if this never runs, and preview-sweep.yml is the
+# janitor for Lambdas/images that outlive a cancelled run.
 #
 # Caller requirements:
 #   permissions: { id-token: write, contents: read }
@@ -48,38 +49,26 @@ jobs:
         run: |
           [ -n "$PR" ] || { echo "::error::not a pull_request event — no PR number"; exit 1; }
 
+      # Deletion logic lives in scripts/preview-sweep.sh so this PR-close
+      # path and the preview-sweep.yml janitor stay identical. Fetched at the
+      # exact commit the caller pinned.
+      - uses: actions/checkout@v4
+        with:
+          repository: kyleswiger/aws-reusable-workflows
+          ref: ${{ job.workflow_sha }}
+          path: .tooling
+
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ secrets.AWS_GITHUB_ACTIONS_ROLE_ARN }}
           aws-region: ${{ inputs.aws-region }}
 
-      - name: Delete preview Lambda
-        if: inputs.name-prefix != ''
-        run: |
-          set -euo pipefail
-          FN="${{ inputs.name-prefix }}-preview-pr-$PR"
-          if aws lambda get-function --function-name "$FN" >/dev/null 2>&1; then
-            aws lambda delete-function-url-config --function-name "$FN" 2>/dev/null || true
-            aws lambda delete-function --function-name "$FN"
-            echo "Deleted $FN"
-          else
-            echo "$FN not found; nothing to delete"
-          fi
-
-      - name: Delete preview image tag
-        if: inputs.ecr-repository != ''
-        run: |
-          aws ecr batch-delete-image \
-            --repository-name "${{ inputs.ecr-repository }}" \
-            --image-ids imageTag="preview-pr-$PR" >/dev/null || true
-
-      - name: Delete preview S3 prefix
-        run: |
-          aws s3 rm "s3://${{ inputs.preview-bucket }}/previews/pr-$PR/" --recursive
-
-      - name: Invalidate preview prefix
-        run: |
-          aws cloudfront create-invalidation \
-            --distribution-id "${{ inputs.distribution-id }}" \
-            --paths "/previews/pr-$PR/*" >/dev/null
+      - name: Delete preview Lambda, image tag and S3 prefix; invalidate
+        env:
+          PREVIEW_BUCKET: ${{ inputs.preview-bucket }}
+          DISTRIBUTION_ID: ${{ inputs.distribution-id }}
+          NAME_PREFIX: ${{ inputs.name-prefix }}
+          ECR_REPOSITORY: ${{ inputs.ecr-repository }}
+          DRY_RUN: 'false'
+        run: bash .tooling/scripts/preview-sweep.sh teardown "$PR"
