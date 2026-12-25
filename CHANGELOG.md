@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.3](https://github.com/kyleswiger/aws-reusable-workflows/compare/v1.2.2...v1.2.3) (2026-12-25)
+
+
+### Bug Fixes
+
+* **ci:** let the Claude review run on Dependabot PRs ([#17](https://github.com/kyleswiger/aws-reusable-workflows/issues/17)) ([059ac03](https://github.com/kyleswiger/aws-reusable-workflows/commit/059ac03cc0f09a4f186140ac277de4b3e0ab93b0))
+
 ## [1.2.2](https://github.com/kyleswiger/aws-reusable-workflows/compare/v1.2.1...v1.2.2) (2026-12-20)
 
 
