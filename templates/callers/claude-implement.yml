@@ -27,5 +27,6 @@ jobs:
         __EXTRA_TOOLS__
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-      # Optional. Without it the pull request's checks wait for an "Approve workflows" click.
+      # Normally not set: the pull request's checks then wait for an "Approve workflows" click. Set it only where
+      # pull_request workflows hold no secret and no AWS role, because they run the agent's code.
       FACTORY_PR_TOKEN: ${{ secrets.FACTORY_PR_TOKEN }}

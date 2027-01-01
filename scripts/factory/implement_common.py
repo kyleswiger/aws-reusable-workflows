@@ -63,20 +63,26 @@ def github(token: str) -> Api:
             args += ["--paginate", "--slurp"]
         elif payload is not None:
             args += ["--input", "-"]
-        done = subprocess.run(
-            args,
-            input=None if pages or payload is None else json.dumps(payload),
-            stdin=subprocess.DEVNULL if pages or payload is None else None,
-            capture_output=True,
-            encoding="utf-8",
-            timeout=COMMAND_TIMEOUT_SECONDS,
-            check=False,
-            env={**os.environ, "GH_TOKEN": token, "GH_PROMPT_DISABLED": "1"},
-        )
+        try:
+            done = subprocess.run(
+                args,
+                input=None if pages or payload is None else json.dumps(payload),
+                stdin=subprocess.DEVNULL if pages or payload is None else None,
+                capture_output=True,
+                encoding="utf-8",
+                timeout=COMMAND_TIMEOUT_SECONDS,
+                check=False,
+                env={**os.environ, "GH_TOKEN": token, "GH_PROMPT_DISABLED": "1"},
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise CommandError(f"gh {method}: {type(exc).__name__}") from None
         if done.returncode:
             status = re.search(r"HTTP (\d{3})", done.stderr)
             raise CommandError(f"gh {method} failed: HTTP {status[1] if status else 'unknown'}")
-        found = json.loads(done.stdout) if done.stdout.strip() else None
+        try:
+            found = json.loads(done.stdout) if done.stdout.strip() else None
+        except ValueError:
+            raise CommandError(f"gh {method}: the answer is not JSON") from None
         return [item for page in found for item in page] if pages else found
 
     return call
@@ -124,9 +130,10 @@ _GIT = ["git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"]
 class Git:
     """git in one repository, with nobody's configuration and no token unless one is passed."""
 
-    def __init__(self, root: Path, index: Path | None = None) -> None:
+    def __init__(self, root: Path, index: Path | None = None, objects: Path | None = None) -> None:
         self.root = root
         self.index = index
+        self.objects = objects  # where new objects go; the repository is only read then
 
     def _env(self, token: str | None, extra: dict[str, str] | None) -> dict[str, str]:
         drop = {"GH_TOKEN", "GITHUB_TOKEN", "FACTORY_PR_TOKEN"}
@@ -139,6 +146,9 @@ class Git:
         }
         if self.index:
             kept["GIT_INDEX_FILE"] = str(self.index)
+        if self.objects:
+            kept["GIT_OBJECT_DIRECTORY"] = str(self.objects)
+            kept["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = str(self.root.resolve() / ".git" / "objects")
         if token:
             # For this one command, and not in its arguments or in .git/config.
             server = os.environ.get("GITHUB_SERVER_URL") or "https://github.com"
@@ -181,38 +191,43 @@ class Git:
 
 # --- text ------------------------------------------------------------------------------------
 
-# Written in pieces so that a secret scan of this file finds nothing.
+# Written so that a secret scan of this file finds nothing. A GitHub token may hold a whole JWT.
 CREDENTIAL = re.compile(
-    r"gh[oprsu]_[A-Za-z0-9]{20,}|github_p" + r"at_[A-Za-z0-9_]{20,}|(?:AK|AS)" + r"IA[A-Z0-9]{16,}"
-    r"|sk-a" + r"nt-[A-Za-z0-9_-]{16,}|-----BEGIN [A-Z ]*PRIVATE KEY"
+    r"gh[oprsu]_[A-Za-z0-9_.-]{20,}|github_p" + r"at_[A-Za-z0-9_]{20,}|(?:AK|AS)" + r"IA[A-Z0-9]{16,}"
+    r"|sk-a" + r"nt-[A-Za-z0-9_-]{16,}|(?:xox[a-z]|xapp)-[A-Za-z0-9-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY"
 )
 
-_EMOJI = "\U0001f000-\U0001faff\u2600-\u27bf"
-# The joiner inside an emoji such as a family hides nothing.
-_EMOJI_JOINER = re.compile(f"(?<=[{_EMOJI}\ufe0f])\u200d(?=[{_EMOJI}])")
-_BLANK = frozenset("\u115f\u1160\u3164\uffa0")
+# Shown as nothing or as blank, but not in one of the categories below: Unicode's "default ignorable"
+# characters, variation selectors among them, and the empty braille cell.
+_IGNORABLE = re.compile(
+    "[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\ufe00-\ufe0f\uffa0\U000e0000-\U000e0fff]"
+)
+_EMOJI = "\u2190-\u21ff\u2300-\u23ff\u2600-\u27bf\u2b00-\u2bff\U0001f000-\U0001faff"
+# In their place in an emoji these hide nothing: the joiner between two, and one selector after a
+# character that has an emoji form.
+_IN_EMOJI = re.compile(
+    f"(?<=[{_EMOJI}])\u200d(?=[{_EMOJI}])|(?<=[{_EMOJI}]\ufe0f)\u200d(?=[{_EMOJI}])"
+    f"|(?<=[{_EMOJI}0-9#*\u00a9\u00ae\u203c\u2049\u2122\u2139\u3030\u303d\u3297\u3299])[\ufe0e\ufe0f]"
+)
 
 
 def is_hidden(char: str) -> bool:
     """Characters that a reader of a diff cannot see, or that reorder what they do see."""
     if char in "\n\t":
         return False
-    return (
-        unicodedata.category(char) in ("Cc", "Cf", "Cs", "Zl", "Zp")
-        or char in _BLANK
-        or "\U000e0100" <= char <= "\U000e01ef"
-    )
+    return unicodedata.category(char) in ("Cc", "Cf", "Cs", "Zl", "Zp") or bool(_IGNORABLE.match(char))
 
 
 def has_hidden(line: str) -> bool:
     """For one line without its newline. A carriage return may only end it."""
-    return any(map(is_hidden, _EMOJI_JOINER.sub("", line.removesuffix("\r"))))
+    return any(map(is_hidden, _IN_EMOJI.sub("", line.removesuffix("\r"))))
 
 
 def visible(text: str) -> str:
     """The text without its hidden characters."""
     text = text.replace("\r\n", "\n")
-    return "".join(c for c in text if not is_hidden(c))
+    fine = {match.start() for match in _IN_EMOJI.finditer(text)}
+    return "".join(c for i, c in enumerate(text) if i in fine or not is_hidden(c))
 
 
 # A zero-width space after any of these stops GitHub from reading what follows as a mention, an

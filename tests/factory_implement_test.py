@@ -15,6 +15,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -27,6 +28,7 @@ import implement_context as context  # noqa: E402
 import implement_gate as gate  # noqa: E402
 import implement_patch as patches  # noqa: E402
 import implement_pr as pr  # noqa: E402
+import implement_try as attempt  # noqa: E402
 
 DENIED = """.github/**
 **/*.tf
@@ -424,13 +426,14 @@ class PatchTest(Case):
         self.assertEqual(self.codes(), ["too-many-files"])
 
     def test_hidden_text(self) -> None:
-        for hidden in ("\u202e", "\u200b", "\u2066", "\x1b[8m", "\x08", "\u3164", "\U000e0041", "a\rb"):
+        for hidden in ("\u202e", "\u200b", "\u2066", "\x1b[8m", "\x08", "\u3164", "\U000e0041", "\U000e0100",
+                       "\u2028", "\ufe00", "\ufe0f", "\u2800", "\u034f", "\u200d", "a\rb"):  # fmt: skip
             with self.subTest(hidden.encode("unicode_escape")):
                 self.write("src/app.py", f"one\ntwo{hidden}\nthree\n" if hidden != "a\rb" else "a\rb\n")
                 self.assertEqual(self.codes(), ["hidden-text"])
 
     def test_emoji_and_existing_hidden_text_are_fine(self) -> None:
-        self.write("src/app.py", "one\n'👨\u200d👩\u200d👧 ❤️\u200d🔥'\n")
+        self.write("src/app.py", "one\n'👨\u200d👩\u200d👧 ❤️\u200d🔥 ✅️ ⚠️ 1️⃣ ©️ 🐈\u200d⬛'\n")
         self.assertEqual(self.codes(), [])
         self.write("README.md", "\ufeffhello\n")
         sh(self.root, "git", "commit", "-qam", "bom")
@@ -439,7 +442,8 @@ class PatchTest(Case):
         self.assertEqual(self.codes(), [])
 
     def test_credentials(self) -> None:
-        for secret in ("gh" + "s_" + "a1" * 18, "AK" + "IA" + "ABCD" * 4, "sk-" + "ant-oat01-" + "x" * 20):
+        for secret in ("gh" + "s_" + "a1" * 18, "AK" + "IA" + "ABCD" * 4, "sk-" + "ant-oat01-" + "x" * 20,
+                       "gh" + "s_123456_ey" + "J0.ey" * 8, "xo" + "xb-1234567890-abcdef", "xap" + "p-1-A0123456-7890"):  # fmt: skip
             self.write("src/app.py", f"token = '{secret}'\n")
             self.assertEqual(self.codes(), ["credential"])
 
@@ -466,6 +470,81 @@ class PatchTest(Case):
         self.write("src/app.py", "x\n")
         self.assertEqual(self.codes(), [])
         self.assertFalse(ran.exists())
+
+    def test_file_and_folder_change_places(self) -> None:
+        (self.root / "README.md").unlink()
+        self.write("README.md/part.md", "x\n")
+        (self.root / "src/app.py").unlink()
+        (self.root / "src").rmdir()
+        self.write("src", "x\n")
+        checked = self.check(patches.make_patch(self.root, self.base))
+        self.assertEqual(set(checked.files), {"README.md", "README.md/part.md", "src/app.py", "src"})
+
+    def test_folder_replaced_by_a_symlink(self) -> None:
+        (self.root / "src").rename(self.dir / "elsewhere")
+        (self.root / "src").symlink_to(self.dir / "elsewhere")
+        self.assertEqual(self.codes(), ["not-a-file"])
+
+    def test_deletions(self) -> None:
+        self.write("junk/a.txt", "x\n")
+        self.write("junk.txt", "x\n")
+        self.write(f"{common.OUT_DIR}/delete.txt", "./junk/\nREADME.md\n\nno-such-file\n../me\n/etc\n")
+        patch = patches.make_patch(self.root, self.base, patches.read_deletions(self.root))
+        self.assertEqual(set(self.check(patch).files), {"junk.txt", "README.md"})
+        self.assertTrue((self.root / "README.md").exists())
+
+    def test_deletions_do_not_get_around_the_limits(self) -> None:
+        self.assertEqual(self.codes(patches.make_patch(self.root, self.base, [b".github"])), ["denied-path"])
+
+    def test_what_the_sandbox_leaves_is_not_a_change(self) -> None:
+        exclude = self.root / ".git/info/exclude"
+        exclude.parent.mkdir(exist_ok=True)
+        exclude.write_text("# claude-code scrub-mode stubs\n/.npmrc\n/.gitmodules\n/package.json\n")
+        for name in (".npmrc", ".gitmodules", "src/__init__.py"):
+            self.write(name, "")
+        os.mkfifo(self.root / ".bashrc")
+        self.write("package.json", "{}\n")
+        self.assertEqual(
+            set(self.check(patches.make_patch(self.root, self.base)).files), {"package.json", "src/__init__.py"}
+        )
+
+    def test_ignored_files_stay_out(self) -> None:
+        self.write(".gitignore", "node_modules\n")
+        self.write("node_modules/x.js", "x\n")
+        self.assertEqual(self.check(patches.make_patch(self.root, self.base)).files, [".gitignore"])
+
+    def attempt(self, verify: str, denied: str = DENIED) -> tuple[int, str]:
+        """`bash .factory-out/verify.sh` as the model runs it."""
+        settings = {"verify": verify, "base": self.base, "denied": denied, "max_lines": 600}
+        self.write(f"{common.OUT_DIR}/{attempt.SETTINGS}", json.dumps(settings))
+        done = subprocess.run(
+            [sys.executable, "-IB", str(ROOT / "scripts/factory/implement_try.py")],
+            cwd=self.root, capture_output=True, encoding="utf-8", check=False,
+            env={**os.environ, "TMPDIR": str(self.dir), "GH_TOKEN": "job-token", "ACTIONS_RUNTIME_TOKEN": "x"},
+        )  # fmt: skip
+        return done.returncode, done.stdout + done.stderr
+
+    def test_try_runs_in_a_copy(self) -> None:
+        self.write("src/app.py", "changed\n")
+        self.write("new.txt", "new\n")
+        self.write(f"{common.OUT_DIR}/delete.txt", "README.md\n")
+        code, text = self.attempt(
+            "grep -x changed src/app.py && test -f new.txt && test ! -e README.md && git log -1 --format=%s "
+            '&& mkdir node_modules && echo "token=$GH_TOKEN$ACTIONS_RUNTIME_TOKEN." && echo "$HOME"'
+        )
+        self.assertEqual(code, 0, text)
+        self.assertIn("token=.\n", text)
+        self.assertIn(str(self.dir / "factory-verify" / "home"), text)
+        self.assertFalse((self.root / "node_modules").exists())
+        self.assertEqual(self.attempt("exit 3")[0], 3)
+
+    def test_try_reports_a_refusal_and_runs_nothing(self) -> None:
+        self.write("main.tf", "x\n")
+        code, text = self.attempt("echo RAN")
+        self.assertEqual(code, 1)
+        self.assertIn("agents may not change", text)
+        self.assertIn("main.tf", text)
+        self.assertNotIn("RAN", text)
 
     # The `pack` and `apply` commands, one after the other as in two jobs.
 
@@ -757,6 +836,21 @@ class OpenPrTest(Case):
             self.assertFalse({"GH_TOKEN", "FACTORY_PR_TOKEN"} & environ.keys())
 
 
+class GithubTest(unittest.TestCase):
+    def test_every_failure_is_a_command_error(self) -> None:
+        answers = [
+            subprocess.TimeoutExpired("gh", 1), FileNotFoundError(),
+            subprocess.CompletedProcess([], 1, "", "gh: Not Found (HTTP 404)"), subprocess.CompletedProcess([], 0, "<html>", ""),
+        ]  # fmt: skip
+        for answer in answers:
+            with (
+                self.subTest(answer),
+                mock.patch.object(common.subprocess, "run", side_effect=[answer]),
+                self.assertRaises(common.CommandError),
+            ):
+                common.github("t")("GET", "repos/me/app")
+
+
 # --- the workflow ----------------------------------------------------------------------------
 
 
@@ -808,6 +902,38 @@ class WorkflowTest(unittest.TestCase):
         for used in re.findall(r"uses: (\S+)", self.CODE):
             self.assertRegex(used, r"@[0-9a-f]{40}$")
         self.assertEqual(self.CODE.count("uses: actions/checkout@"), self.CODE.count("persist-credentials: false"))
+
+    def test_failed_runs_take_the_label_off(self) -> None:
+        name = "Give up on a failed run"
+        self.assertEqual(self.TEXT.count(name), 2)
+        scripts = {
+            textwrap.dedent(part.split("run: |\n")[1].split("\n\n")[0]).strip() for part in self.TEXT.split(name)[1:]
+        }
+        self.assertEqual(len(scripts), 1)
+        for delete, code, comments in (("exit 0", 0, 1), ("echo 'gh: x (HTTP 404)' >&2; exit 1", 0, 0), ("exit 1", 1, 0)):
+            with self.subTest(delete), tempfile.TemporaryDirectory() as scratch:
+                gh = Path(scratch) / "gh"
+                gh.write_text(f'#!/bin/bash\necho "$*" >> "{scratch}/log"\n[[ "$*" != *DELETE* ]] || {{ {delete}; }}\n')
+                gh.chmod(0o755)
+                done = subprocess.run(
+                    ["bash", "-eo", "pipefail", "-c", next(iter(scripts))], check=False, capture_output=True,
+                    env={"PATH": f"{scratch}:{os.environ['PATH']}", "REPO": "me/app", "ISSUE": "7", "RUN_URL": "https://run",
+                         "BUILD_LABEL": "agent:claude", "RETRY_SECONDS": "0"},
+                )  # fmt: skip
+                log = (Path(scratch) / "log").read_text()
+                self.assertEqual((done.returncode, log.count("/comments")), (code, comments), log)
+                self.assertIn("repos/me/app/issues/7/labels/agent%3Aclaude", log)
+
+    def test_review_workflows(self) -> None:
+        for path in (".github/workflows/claude-code-review.yml", "templates/callers/claude-code-review.yml"):
+            code = re.sub(r"(?m)^\s*#.*$", "", (ROOT / path).read_text(encoding="utf-8"))
+            with self.subTest(path):
+                self.assertNotIn("id-token", code)
+                self.assertIn("github_token: ${{ github.token }}", code)
+                self.assertIn("allowed_bots: 'dependabot[bot],github-actions[bot]'", code)
+                self.assertIn("\n  claude-review:\n", code)
+                for used in re.findall(r"uses: (\S+)", code):
+                    self.assertRegex(used, r"@[0-9a-f]{40}$")
 
     def test_model_gets_an_explicit_token_and_mode(self) -> None:
         self.assertIn("github_token: ${{ github.token }}", self.CODE)

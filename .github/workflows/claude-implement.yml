@@ -128,6 +128,27 @@ jobs:
           MAX_OPEN_AGENT_PRS: ${{ inputs.max-open-agent-prs }}
         run: python3 -I .factory-tooling/scripts/factory/implement_gate.py
 
+      # The script does this itself when it can. Here the script, or what it needs, has failed.
+      - name: Give up on a failed run
+        if: failure() || cancelled()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_LABEL: ${{ github.event.label.name || 'agent:claude' }}
+        run: |
+          label=$(jq -rn --arg label "$BUILD_LABEL" '$label | @uri')
+          text="This run failed before it was finished. If it opened no pull request, add the build label again to retry. [Run]($RUN_URL)"
+          for attempt in 1 2 3; do
+            if answer=$(gh api --method DELETE "repos/$REPO/issues/$ISSUE/labels/$label" 2>&1); then
+              gh api --method POST "repos/$REPO/issues/$ISSUE/comments" -f body="$text" > /dev/null
+              exit 0
+            elif [[ "$answer" == *"HTTP 404"* ]]; then
+              exit 0 # already gone, and so explained
+            fi
+            echo "Attempt $attempt failed"
+            sleep "${RETRY_SECONDS:-10}"
+          done
+          exit 1
+
   # The model runs here. Nothing in this job can write to GitHub or reach a cloud, and nothing it produces is
   # trusted: the next two jobs check the patch on machines that never ran a model.
   implement:
@@ -193,6 +214,7 @@ jobs:
           MAX_TURNS: ${{ inputs.max-turns }}
           VERIFY: ${{ inputs.verify }}
           EXTRA_TOOLS: ${{ inputs.extra-allowed-tools }}
+          BASE_SHA: ${{ needs.gate.outputs.base_sha }}
         run: /usr/bin/python3 -I "$RUNNER_TEMP/factory/scripts/factory/implement_context.py"
 
       - name: Prepare the sandbox for the model's shell commands
@@ -229,11 +251,18 @@ jobs:
                the work depends on, change nothing and report "blocked".
             3. Make the smallest change that meets the acceptance criteria. Give each criterion a test where one is
                possible. Change documentation that describes what you changed.
-            4. Run `bash .factory-out/verify.sh`, exactly so. It holds the commands that decide whether a pull
-               request is opened. Run it again after your last edit. Never delete, skip or weaken a test to make it
-               pass. If you cannot make it pass, report "blocked" and say what fails.
-            5. Look at `git status` and `git diff`. Remove files that only your work needed.
-            6. Write `.factory-out/result.json`, and nothing else in that folder.
+            4. Run `bash .factory-out/verify.sh`, exactly so. It copies your change to a temporary folder, checks it
+               against the limits below and runs the commands that decide whether a pull request is opened. Run it
+               again after your last edit. Never delete, skip or weaken a test to make it pass. If you cannot make
+               it pass, report "blocked" and say what fails.
+            5. Look at `git status`, `git diff` and the files that the script lists. To delete or rename a file, also
+               one that only your work needed, write its path to `.factory-out/delete.txt`, one file or folder per
+               line. Your shell cannot delete it.
+            6. Write `.factory-out/result.json`. Except for delete.txt, leave the rest of that folder alone.
+
+            Your shell runs in a sandbox. In the root of the repository, package.json, lock files and scripts/ are
+            read-only for it: change them with Edit and Write. Installing packages there fails; the script does it in
+            its own folder. Files named .bashrc, .gitconfig and the like that `git status` shows are not real.
 
             A script refuses the whole change, and the work is lost, if it:
             - has more than ${{ inputs.max-diff-lines }} added plus removed lines. If the issue cannot be done within that, report "blocked";
@@ -259,7 +288,7 @@ jobs:
             --strict-mcp-config
             --tools "${{ steps.input.outputs.tools }}"
             --allowedTools "${{ steps.input.outputs.allowed }}"
-            --disallowedTools "Read(//proc/**),Edit(./.git/**),Edit(./.github/**),Edit(./.claude/**),Edit(./.factory-out/verify.sh)"
+            --disallowedTools "Read(//proc/**),Edit(./.git/**),Edit(./.github/**),Edit(./.claude/**),Edit(./.factory-out/verify.sh),Edit(./.factory-out/verify.json)"
 
       # `codes` and `state` come from this machine, so open-pr looks them up in its own list.
       - name: Pack the patch and the report
@@ -378,3 +407,24 @@ jobs:
           FACTORY_DIR: ${{ runner.temp }}/factory-result
           RUN_ID: ${{ github.run_id }}
         run: python3 -I .factory-tooling/scripts/factory/implement_pr.py
+
+      # The script does this itself when it can. Here the script, or what it needs, has failed.
+      - name: Give up on a failed run
+        if: failure() || cancelled()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_LABEL: ${{ github.event.label.name || 'agent:claude' }}
+        run: |
+          label=$(jq -rn --arg label "$BUILD_LABEL" '$label | @uri')
+          text="This run failed before it was finished. If it opened no pull request, add the build label again to retry. [Run]($RUN_URL)"
+          for attempt in 1 2 3; do
+            if answer=$(gh api --method DELETE "repos/$REPO/issues/$ISSUE/labels/$label" 2>&1); then
+              gh api --method POST "repos/$REPO/issues/$ISSUE/comments" -f body="$text" > /dev/null
+              exit 0
+            elif [[ "$answer" == *"HTTP 404"* ]]; then
+              exit 0 # already gone, and so explained
+            fi
+            echo "Attempt $attempt failed"
+            sleep "${RETRY_SECONDS:-10}"
+          done
+          exit 1
