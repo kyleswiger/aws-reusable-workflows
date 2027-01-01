@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.0.2](https://github.com/kyleswiger/aws-reusable-workflows/compare/v2.0.1...v2.0.2) (2027-01-01)
+
+
+### Bug Fixes
+
+* do not let the agent call an unrun test verified ([#23](https://github.com/kyleswiger/aws-reusable-workflows/issues/23)) ([04a3b67](https://github.com/kyleswiger/aws-reusable-workflows/commit/04a3b675661580f074dbff986543467ca125d1d5))
+
 ## [2.0.1](https://github.com/kyleswiger/aws-reusable-workflows/compare/v2.0.0...v2.0.1) (2027-01-01)
 
 
