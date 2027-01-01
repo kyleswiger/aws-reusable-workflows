@@ -18,7 +18,7 @@ import stat
 import sys
 import tempfile
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -43,6 +43,8 @@ MAX_RESULT_BYTES = 64 * 1024
 
 PATCH = "change.patch"
 RESULT = "result.json"
+DELETIONS = "delete.txt"
+OUT = common.OUT_DIR.encode()
 
 # Every way a patch or a report can be refused, as a reader of the issue sees it. The codes travel
 # between jobs, so the text is looked up here and never taken from a job that ran the model.
@@ -276,13 +278,73 @@ def parse_result(data: bytes) -> Result:
 # --- the jobs --------------------------------------------------------------------------------
 
 
-def make_patch(root: Path, base: str) -> bytes:
+def read_deletions(root: Path) -> list[bytes]:
+    """Files and folders the model wants gone. It lists them, because its shell cannot delete all of them."""
+    path = root / common.OUT_DIR / DELETIONS
+    if not os.path.lexists(path):
+        return []
+    lines = read_file(path, MAX_RESULT_BYTES).splitlines()
+    return [line.strip().removeprefix(b"./").rstrip(b"/") for line in lines if line.strip()]
+
+
+def _in_tree(root: Path, name: bytes) -> os.stat_result | None:
+    """Of the thing itself, or None when it is not there or only through a symlink."""
+    path = os.path.join(os.fsencode(root), name)
+    parent = os.path.dirname(name)
+    while parent:
+        if os.path.islink(os.path.join(os.fsencode(root), parent)):
+            return None
+        parent = os.path.dirname(parent)
+    try:
+        return os.lstat(path)
+    except OSError:
+        return None
+
+
+def make_patch(root: Path, base: str, deleted: Sequence[bytes] = ()) -> bytes:
+    """Everything that differs from `base`, whatever HEAD and the index are by now.
+
+    The model's job has what its sandbox leaves in the tree: empty files such as .npmrc, listed in
+    .git/info/exclude, and inside the sandbox also devices. Those are not changes. A file of that
+    name that the model filled is one.
+    """
     with tempfile.TemporaryDirectory() as scratch:
-        git = Git(root, index=Path(scratch) / "index")
+        objects = Path(scratch) / "objects"
+        objects.mkdir()
+        git = Git(root, index=Path(scratch) / "index", objects=objects)
         git("read-tree", base)
-        git("add", "--all", "--", ".", f":(exclude){common.OUT_DIR}")
+
+        def listed(*args: str) -> list[bytes]:
+            return [name.rstrip(b"/") for name in git.raw(["ls-files", "-z", *args]).split(b"\0") if name]
+
+        tracked = {
+            line.split(b"\t", 1)[1]: line[:6]
+            for line in git.raw(["ls-files", "-z", "--stage"]).split(b"\0")
+            if line
+        }
+        others = listed("--others", "--exclude-per-directory=.gitignore")
+        exclude = root / ".git" / "info" / "exclude"
+        stubs = set(listed("--others", "--ignored", f"--exclude-from={exclude}")) if exclude.is_file() else set()
+
+        add, remove = [], []
+        for name in [*tracked, *others]:
+            if name == OUT or name.startswith(OUT + b"/"):
+                continue
+            found = _in_tree(root, name)
+            gone = any(name == d or name.startswith(d + b"/") for d in deleted)
+            if name in tracked:
+                if gone or found is None or (stat.S_ISDIR(found.st_mode) and tracked[name] != b"160000"):
+                    remove.append(name)
+                elif not stat.S_ISDIR(found.st_mode):
+                    add.append(name)
+            elif found is not None and not gone and not (name in stubs and found.st_size == 0):
+                if stat.S_ISREG(found.st_mode) or stat.S_ISLNK(found.st_mode) or stat.S_ISDIR(found.st_mode):
+                    add.append(name)
+        # Removed first: a file may have become a folder, or the other way round.
+        git.raw(["update-index", "--force-remove", "-z", "--stdin"], stdin=b"\0".join(remove))
+        git.raw(["update-index", "--add", "-z", "--stdin"], stdin=b"\0".join(add))
         # --text: a real binary file becomes text that `check` refuses, and a text file that
-        # .gitattributes calls binary stays readable. Against `base`, whatever HEAD is by now.
+        # .gitattributes calls binary stays readable.
         return git.raw(
             ["diff", "--cached", "--no-color", "--full-index", "--src-prefix=a/", "--dst-prefix=b/", *_DIFF, base]
         )
@@ -300,7 +362,11 @@ def pack(root: Path, base: str, out: Path, denied: Denied, max_lines: int) -> tu
     (out / RESULT).write_bytes(report)
     if result.status == "blocked":
         return "blocked", [], ""
-    patch = make_patch(root, base)
+    try:
+        patch = make_patch(root, base, read_deletions(root))
+    except Refused as exc:
+        print(f"::error::Refused: {exc}")
+        return "refused", exc.codes, ""
     (out / PATCH).write_bytes(patch)
     digest = hashlib.sha256(patch).hexdigest()
     try:

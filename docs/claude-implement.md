@@ -18,21 +18,35 @@ These job names appear in status checks. Renaming one is a breaking change.
    Copy [`templates/ISSUE_TEMPLATE/agent-task.yml`](../templates/ISSUE_TEMPLATE/agent-task.yml).
 2. Create the labels `agent:claude`, `needs-grooming`, `size:L` and `risk:high`.
 3. Set the secret `CLAUDE_CODE_OAUTH_TOKEN`. Runs bill the Claude subscription.
-4. Choose who opens the PR:
-   - **`FACTORY_PR_TOKEN`** (recommended): a fine-grained token for this one repository with *Contents* and
-     *Pull requests* set to read and write. CI starts by itself. The PR belongs to the token's owner, who then
-     cannot approve it where a ruleset requires an approval. Read "CI on the pull request" below first.
-   - **No such secret**: `github-actions[bot]` opens it. Turn on Settings > Actions > General > *Allow GitHub Actions
-     to create and approve pull requests*. Checks wait for an "Approve workflows" click.
+4. Turn on Settings > Actions > General > *Allow GitHub Actions to create and approve pull requests*.
+   `github-actions[bot]` opens the PR, and its checks wait until you click "Approve workflows to run".
+
+   To skip that click you can set `FACTORY_PR_TOKEN`: a fine-grained token for this one repository with *Contents*
+   and *Pull requests* set to read and write. **Leave it unset** unless the repository's `pull_request` workflows
+   hold no secret and no AWS role, because they then run the model's code unseen (see "CI on the pull request"). The
+   PR belongs to the token's owner, who cannot approve it where a ruleset requires an approval.
 5. Let the review workflow accept the bot: `allowed_bots: 'dependabot[bot],github-actions[bot]'`, as in
    [`templates/callers/claude-code-review.yml`](../templates/callers/claude-code-review.yml).
 
 `verify` starts on a clean `ubuntu-24.04` runner, so it installs what it needs, for example
 `pip install -e '.[dev]' && pytest -q`. Python comes from `.python-version` or is 3.13; Node comes from `.nvmrc` or
-`.node-version`, or is the runner's own. Both are read from the repository root only. In the `implement` job the same
-command runs without `sudo` and without Docker, so a command that needs either passes only in `verify`.
+`.node-version`, or is the runner's own. Both are read from the repository root only.
+
+The model runs the same command through `.factory-out/verify.sh`, in a copy of its change outside the working tree
+([`implement_try.py`](../scripts/factory/implement_try.py)). There is no `sudo` and no Docker there, so a command that
+needs either passes only in `verify`.
 
 Inputs and defaults are described in the workflow file.
+
+### Before you add the label
+
+**Read the issue's raw source if you did not write it**: `gh issue view <n>`. Your label vouches for that text, and the
+model sees more than the rendered page shows. HTML comments and invisible characters are removed, but GitHub also
+hides unknown tags, attributes and link targets, and those reach the model.
+
+Some work cannot be done here; the agent reports it as blocked. Its sandbox does not let it write `.npmrc`,
+`bunfig.toml` and similar tool settings in the repository root, or install packages there, so it cannot regenerate a
+lock file in the root.
 
 ## When there is no pull request
 
@@ -46,6 +60,7 @@ Every such run removes the build label and leaves one comment. Fix the cause and
 | The result was refused | red | The patch broke a rule below. File names are in the log of the `implement` job |
 | `verify` did not pass | red | See that job's log. The patch stays in the artifact `factory-result` for 14 days |
 | The pull request could not be opened | red | Token or setting; see step 4 |
+| This run failed before it was finished | red | GitHub's API or a download failed. See the log |
 
 The limit on open agent PRs counts PRs, not runs. Issues labelled while another run is still working can go over it.
 To rule that out, run one at a time by adding this to the calling job (the group name must differ from the
@@ -63,7 +78,8 @@ compromised. What keeps that harmless is what each job holds, not what the promp
 **Nothing to steal where the model runs.** No job has `id-token`, so none can get the OIDC token that AWS deploy roles
 trust. `implement` gets an explicit read-only `github_token`; without one the action asks for an OIDC token to
 exchange for a token that can write. The one secret there is the Claude token. The model's shell commands run in a
-bubblewrap sandbox without it in their environment, and the job gives up `sudo` and Docker first.
+bubblewrap sandbox without it in their environment and without a view of the process that holds it, and the job gives
+up `sudo` and Docker first. The job's own token stays in that environment; it can only read.
 
 **The patch is checked as a git tree.** The check applies the patch to a temporary index, never to files, and looks
 at the tree that results. It refuses:
@@ -89,9 +105,8 @@ members and collaborators are included.
 ### What this does not stop
 
 - **CI on the pull request.** The PR's branch is in your repository, so its `pull_request` workflows run the model's
-  code with whatever they hold: secrets, or an AWS preview role through OIDC. With `FACTORY_PR_TOKEN` that happens
-  without a click. Use it only where those workflows would be safe to run on the patch unseen; otherwise leave the
-  secret out and read the diff before you approve the run.
+  code with whatever they hold: secrets, or an AWS preview role through OIDC. Read the diff before you approve the
+  run. With `FACTORY_PR_TOKEN` there is no such click.
 - **A passing `verify` proves little against a hostile model**, which could write a test that always passes. It catches
   mistakes. Your review is what catches intent.
 - **The network is open.** A steered model can send out anything it can read, which in a private repository is the code.
@@ -111,7 +126,8 @@ v1 was never run in any repository. In each caller:
 1. `@v1` becomes `@v2`. Remove `id-token: write`, and pass the two secrets by name in place of `secrets: inherit`.
 2. Make `verify` install its own dependencies, and keep its tools in `extra-allowed-tools`. It was prompt text; now it
    runs, and no PR is opened unless it passes. There are no draft PRs for failing work.
-3. Allow `github-actions[bot]` in the review workflow.
+3. Copy the review workflow again. It now accepts `github-actions[bot]`, has no `id-token`, and posts as
+   `github-actions[bot]` instead of `claude[bot]`.
 4. A required check named after the `implement` job now has the siblings `gate`, `verify` and `open-pr`.
 
 Changed defaults: `max-turns` 30 to 100, because the action fails a run that reaches it; `max-diff-lines` 400 to 600,

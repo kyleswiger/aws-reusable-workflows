@@ -1,7 +1,7 @@
 """What the model is given: the issue as trusted people wrote it, and the tools it may use.
 
 Runs in the `implement` job before the model. Writes the step outputs `context`, `marker`, `tools`
-and `allowed`, and the verify command as a script the model may run.
+and `allowed`, and a script that lets the model try its change (implement_try.py).
 """
 
 from __future__ import annotations
@@ -10,6 +10,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import sys
 from pathlib import Path
 from typing import Any
@@ -32,7 +33,7 @@ ALLOWED = (
     "Glob",
     "Grep",
     "Edit(./**)",  # covers the Write tool too
-    *(f"Bash(git {c}:*)" for c in ("status", "diff", "log", "show", "blame", "rev-parse", "rm", "mv")),
+    *(f"Bash(git {c}:*)" for c in ("status", "diff", "log", "show", "blame", "rev-parse")),
     *(f"Bash({c}:*)" for c in ("ls", "cat", "head", "tail", "wc", "mkdir")),
     *("Bash(pytest:*)", "Bash(python -m pytest:*)", "Bash(npm ci:*)", "Bash(npm test:*)"),
     *("Bash(npm run:*)", "Bash(npx tsc:*)", "Bash(mix:*)"),
@@ -99,10 +100,15 @@ def main(api: Api | None = None) -> int:
 
     out = Path(common.OUT_DIR)
     out.mkdir()  # fails when the repository has one: it could not be told apart from the report
-    (out / "verify.sh").write_text(
-        "set -eo pipefail\n" + (os.environ.get("VERIFY", "").strip() or "echo 'No verify command'") + "\n",
-        encoding="utf-8",
-    )
+    settings = {
+        "verify": os.environ.get("VERIFY", "").strip(),
+        "base": common.env("BASE_SHA"),
+        "denied": os.environ.get("DENIED_PATHS", ""),
+        "max_lines": common.positive(common.env("MAX_DIFF_LINES"), "max-diff-lines"),
+    }
+    (out / "verify.json").write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
+    script = shlex.quote(str(Path(__file__).resolve().parent / "implement_try.py"))
+    (out / "verify.sh").write_text(f"exec /usr/bin/python3 -IB {script}\n", encoding="utf-8")
 
     extra = split_tools(os.environ.get("EXTRA_TOOLS", ""))
     # A rule is no use for a tool the session does not have.

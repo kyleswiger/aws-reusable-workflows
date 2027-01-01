@@ -35,7 +35,7 @@ run_step() { # run_step <file holding the issue body as a JSON string>; prints t
   rm -rf "$WORK/repo" && mkdir "$WORK/repo"
   (cd "$WORK/repo" && PATH="$WORK/bin:$PATH" GITHUB_EVENT_PATH="$WORK/event.json" GITHUB_OUTPUT="$WORK/out" \
     REPO=me/app ISSUE=7 GH_TOKEN=x MODEL=sonnet MAX_TURNS=100 VERIFY="$verify" \
-    EXTRA_TOOLS='Bash(mix test:*),WebFetch' COMMENTS_FIXTURE="$WORK/comments.json" \
+    BASE_SHA=abc MAX_DIFF_LINES=600 DENIED_PATHS='*.tf' EXTRA_TOOLS='Bash(mix test:*),WebFetch' COMMENTS_FIXTURE="$WORK/comments.json" \
     python3 -IB "$ROOT/scripts/factory/implement_context.py") >"$WORK/step.log" 2>&1 ||
     { echo "FAIL - step script exited non-zero:" >&2; cat "$WORK/step.log" >&2; exit 1; }
   awk '/^context<<EOF_[0-9a-f]+$/ { end = substr($0, 10); next } end && $0 == end { exit } end' "$WORK/out"
@@ -67,7 +67,8 @@ check "CONTRIBUTOR-association comment dropped" lacks "contributor text" "$ctx"
 check "random marker emitted"         grep -qE '^marker=ISSUE-[0-9a-f]{24}$' "$WORK/out"
 check "extra tools are allowed"       grep -qE '^allowed=.*,Bash\(mix test:\*\),WebFetch$' "$WORK/out"
 check "extra tools exist"             grep -qx 'tools=Read,Glob,Grep,Edit,Write,Bash,WebFetch' "$WORK/out"
-check "verify command given to the model" grep -qxF "$verify" "$WORK/repo/.factory-out/verify.sh"
+check "verify command given to the model" test "$(jq -r .verify "$WORK/repo/.factory-out/verify.json")" = "$verify"
+check "verify script runs implement_try.py" grep -qx "exec /usr/bin/python3 -IB .*/implement_try.py" "$WORK/repo/.factory-out/verify.sh"
 
 jq -n '"x" * 150000' > "$WORK/big.json"
 ctx=$(run_step "$WORK/big.json")
