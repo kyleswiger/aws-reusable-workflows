@@ -1,0 +1,123 @@
+"""What the model is given: the issue as trusted people wrote it, and the tools it may use.
+
+Runs in the `implement` job before the model. Writes the step outputs `context`, `marker`, `tools`
+and `allowed`, and the verify command as a script the model may run.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import secrets
+import sys
+from pathlib import Path
+from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # `python3 -I` leaves it out
+import implement_common as common
+from implement_common import Api
+
+# An action input travels as one environment variable, which Linux limits to 131072 bytes, and the
+# action passes all its inputs once more as JSON. So the limit is on the text as JSON.
+MAX_CONTEXT = 100_000
+
+# GitHub hides <!-- ... --> in rendered markdown (an unclosed one hides everything after it), so
+# whoever added the label never saw that text.
+_HTML_COMMENT = re.compile(r"<!--.*?(?:-->|\Z)", re.DOTALL)
+
+TOOLS = ("Read", "Glob", "Grep", "Edit", "Write", "Bash")
+ALLOWED = (
+    "Read(./**)",
+    "Glob",
+    "Grep",
+    "Edit(./**)",  # covers the Write tool too
+    *(f"Bash(git {c}:*)" for c in ("status", "diff", "log", "show", "blame", "rev-parse", "rm", "mv")),
+    *(f"Bash({c}:*)" for c in ("ls", "cat", "head", "tail", "wc", "mkdir")),
+    *("Bash(pytest:*)", "Bash(python -m pytest:*)", "Bash(npm ci:*)", "Bash(npm test:*)"),
+    *("Bash(npm run:*)", "Bash(npx tsc:*)", "Bash(mix:*)"),
+    f"Bash(bash {common.OUT_DIR}/verify.sh)",
+)
+
+
+def strip_hidden(text: str | None) -> str:
+    return common.visible(_HTML_COMMENT.sub("", text or ""))
+
+
+def build_context(issue: dict[str, Any], comments: list[dict[str, Any]]) -> str:
+    body = strip_hidden(issue.get("body")).strip() or "(no body)"
+    parts = [
+        f"# Issue #{issue['number']}: {strip_hidden(issue['title'])}\n\n"
+        f"Opened by {issue['user']['login']} ({issue.get('author_association')}).\n\n{body}\n"
+    ]
+    parts += [
+        f"\n---\n## Comment by {c['user']['login']} ({c['author_association']}), {c['created_at']}"
+        f"\n\n{strip_hidden(c.get('body'))}\n"
+        for c in comments
+        if c.get("author_association") in common.TRUSTED and c.get("user")
+    ]
+    return cap("".join(parts))
+
+
+def _size(text: str) -> int:
+    return len(json.dumps(text))
+
+
+def cap(text: str) -> str:
+    if _size(text) <= MAX_CONTEXT:
+        return text
+    low, high = 0, min(len(text), MAX_CONTEXT)
+    while low < high:  # the longest beginning that fits
+        middle = (low + high + 1) // 2
+        low, high = (middle, high) if _size(text[:middle]) <= MAX_CONTEXT else (low, middle - 1)
+    print("::warning::The issue and its comments were too long and were cut")
+    return text[:low] + "\n\n[TRUNCATED: the issue and its comments were too long; the rest was cut.]\n"
+
+
+def split_tools(raw: str) -> list[str]:
+    """The caller's comma-separated rules. A comma between parentheses belongs to its rule."""
+    if re.search(r"[\"'`$\\\r\n]", raw.strip()):
+        raise SystemExit("::error::extra-allowed-tools contains a quote, a backslash, $ or a newline")
+    return [rule.strip() for rule in re.split(r",(?![^(]*\))", raw) if rule.strip()]
+
+
+def main(api: Api | None = None) -> int:
+    repo = common.env("REPO")
+    number = common.issue_number(common.env("ISSUE"))
+    api = api or common.github(common.env("GH_TOKEN"))
+    if not re.fullmatch(r"[A-Za-z0-9._:/@\[\]-]+", common.env("MODEL")):
+        raise SystemExit("::error::model is not a model name")
+    common.positive(common.env("MAX_TURNS"), "max-turns")
+
+    # The issue as it was when the label was added, so it cannot be changed after it was read.
+    event = json.loads(Path(common.env("GITHUB_EVENT_PATH")).read_text(encoding="utf-8"))
+    issue = event.get("issue") or {}
+    if issue.get("number") != number:
+        issue = api("GET", f"repos/{repo}/issues/{number}")
+    comments = api("GET", f"repos/{repo}/issues/{number}/comments?per_page=100", list)
+    context = build_context(issue, comments)
+
+    out = Path(common.OUT_DIR)
+    out.mkdir()  # fails when the repository has one: it could not be told apart from the report
+    (out / "verify.sh").write_text(
+        "set -eo pipefail\n" + (os.environ.get("VERIFY", "").strip() or "echo 'No verify command'") + "\n",
+        encoding="utf-8",
+    )
+
+    extra = split_tools(os.environ.get("EXTRA_TOOLS", ""))
+    # A rule is no use for a tool the session does not have.
+    names = [rule.split("(")[0] for rule in extra]
+    tools = dict.fromkeys([*TOOLS, *(name for name in names if not name.startswith("mcp__"))])
+    common.write_output(
+        marker=f"ISSUE-{secrets.token_hex(12)}",
+        tools=",".join(tools),
+        allowed=",".join([*ALLOWED, *extra]),
+    )
+    end = f"EOF_{secrets.token_hex(16)}"
+    with open(common.env("GITHUB_OUTPUT"), "a", encoding="utf-8") as output:
+        output.write(f"context<<{end}\n{context}\n{end}\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

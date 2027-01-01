@@ -33,7 +33,7 @@ jobs:
           plugins: 'code-review@claude-code-plugins'
           # Dependabot PRs are bot-initiated; the action refuses them unless listed.
           # They also need CLAUDE_CODE_OAUTH_TOKEN in the repo's Dependabot secrets.
-          allowed_bots: 'dependabot[bot]'
+          allowed_bots: 'dependabot[bot],github-actions[bot]'
           # Without this the SDK prints only a result summary, so a run that ends
           # in `permission_denials_count: 38` and posts nothing (PR #88) gives no
           # way to see WHICH tool was denied. Nothing secret is echoed — the
