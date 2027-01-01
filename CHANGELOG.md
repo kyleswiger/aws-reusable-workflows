@@ -1,5 +1,16 @@
 # Changelog
 
+## [2.0.0](https://github.com/kyleswiger/aws-reusable-workflows/compare/v1.2.3...v2.0.0) (2027-01-01)
+
+
+### ⚠ BREAKING CHANGES
+
+* claude-implement callers must drop id-token: write, pass secrets by name and call @v2. v1 was never run in any repository.
+
+### Features
+
+* factory v2, split implement lane and reusable groomer ([#19](https://github.com/kyleswiger/aws-reusable-workflows/issues/19)) ([da8d2ba](https://github.com/kyleswiger/aws-reusable-workflows/commit/da8d2ba1ab2c4e601f596c45dff00bef6e7ec504))
+
 ## [1.2.3](https://github.com/kyleswiger/aws-reusable-workflows/compare/v1.2.2...v1.2.3) (2026-12-25)
 
 
