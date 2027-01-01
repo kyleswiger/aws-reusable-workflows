@@ -199,85 +199,19 @@ has its own ruleset).
 
 ## Software factory: issue → PR
 
-`claude-implement.yml` turns a labelled issue into a pull request with Claude
-Code on the Max subscription (OAuth token). It never merges or deploys; the
-repo's ruleset and your review remain the gate. Runs are capped by
-`max-turns`. Pair it with `templates/ISSUE_TEMPLATE/agent-task.yml` so every
-agent run starts from testable acceptance criteria.
+Two reusable workflows run Claude Code on a subscription token. Neither merges, deploys or asks for an OIDC token.
 
-Guardrails. These limit accidental damage and casual prompt injection; they
-are **not a sandbox**. `Write` plus the allowed test runners (`pytest`,
-`npm run`, `mix`) let the agent write and execute arbitrary code with the
-job's git credentials and token. The real boundary is the branch ruleset on
-the default branch plus human PR review. Applying the label means vouching
-for the issue's **raw source**, not just what GitHub renders.
+| Workflow | Label | Result | Docs |
+|---|---|---|---|
+| `claude-groom.yml` | `needs-grooming` | The issue rewritten as a buildable spec with size and risk, or questions for its owner | [docs/claude-groom.md](docs/claude-groom.md) |
+| `claude-implement.yml` | `agent:claude` | One pull request, opened only after the verify command passed on a clean runner | [docs/claude-implement.md](docs/claude-implement.md) |
 
-- **Labeller must have write access.** The actor who applied the label
-  (`github.event.sender`) is checked with
-  `GET /repos/{repo}/collaborators/{user}/permission`; anything below
-  write/maintain/admin ends the run green without starting the agent.
-- **Only trusted comments reach the agent.** A prior step builds the agent's
-  input from the issue title/body plus comments whose `author_association` is
-  `OWNER`, `MEMBER` or `COLLABORATOR`; the agent's allowlist has no
-  `gh issue view` or `gh api`, so a drive-by comment is not fed to it. On an
-  `issues` event the body is the label-time snapshot from the event payload,
-  so it cannot be swapped after you read it.
-- **Hidden text is stripped.** GitHub hides `<!-- … -->` when rendering (an
-  unclosed `<!--` hides everything after it), so HTML comments are removed
-  from the body and every included comment before the agent sees them. Other
-  markup that renders invisibly is not stripped: read the raw source
-  (`gh issue view <n>`) of anything you did not write before labelling it.
-- **Issue text is fenced.** It is wrapped in per-run random BEGIN/END markers,
-  so the body cannot fake the end of the quoted section. Context is capped at
-  100 000 bytes (an action input travels as one environment variable); the
-  agent is told when it was truncated.
-- **git is allowlisted per subcommand.** `Bash(git:*)` is gone; the only push
-  entry is the exact `git push -u origin <branch-prefix><issue>`. This stops
-  an agent from force-pushing by mistake; it does not stop code the agent
-  runs through a test runner. A caller that widens the list via
-  `extra-allowed-tools` owns that risk.
-- **Runs queue per issue, not per repo.** GitHub keeps only one *pending* run
-  per concurrency group, so the old repo-wide group silently dropped the
-  middle issue of a three-label burst. Different issues now run in parallel
-  (each one bills the subscription). To serialise repo-wide anyway, add
-  `concurrency: { group: claude-implement-${{ github.repository }}, cancel-in-progress: false }`
-  to the calling job, accepting that a burst keeps only the newest pending
-  run (re-apply the label to retry a dropped one).
+In both, the job that runs the model can only read. It hands over files; later jobs that run no model check those
+files and hold the write token. A person adds `agent:claude` and a person merges: no workflow here does either.
 
-Stated limits:
-
-- `MEMBER` and `COLLABORATOR` do not imply write access: an org member or a
-  read/triage collaborator can comment, and their comments are included. If
-  that matters, keep agent issues on repos where every member is trusted.
-- `show_full_output: true` puts the agent's full transcript in the Actions
-  log. On a public repo that log is public: never put secrets or private
-  context in an agent issue.
-
-### Caller example — implement
-
-```yaml
-# .github/workflows/claude-implement.yml
-name: Claude implement
-on:
-  issues:
-    types: [labeled]
-permissions:
-  contents: write
-  pull-requests: write
-  issues: write
-  id-token: write
-jobs:
-  implement:
-    if: github.event.label.name == 'agent:claude'
-    uses: kyleswiger/aws-reusable-workflows/.github/workflows/claude-implement.yml@v1
-    with:
-      issue-number: ${{ github.event.issue.number }}
-      verify: 'pytest -q && npx --prefix frontend tsc --noEmit'
-    secrets: inherit
-```
-
-Requires the Claude GitHub App on the repo (so the PR it opens triggers CI)
-and the `CLAUDE_CODE_OAUTH_TOKEN` secret.
+Callers to copy: `templates/callers/claude-groom.yml`, `templates/callers/claude-implement.yml`,
+`templates/callers/claude-code-review.yml`, and the issue form `templates/ISSUE_TEMPLATE/agent-task.yml`.
+Coming from v1 of `claude-implement.yml`? The caller changes: see "From v1 to v2" in its docs.
 
 ## Other workflows
 

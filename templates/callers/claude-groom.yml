@@ -1,0 +1,49 @@
+# .github/workflows/claude-groom.yml in the consuming repo.
+#
+# Grooms an issue when someone adds `needs-grooming`, or on request. Ends in
+# `groomed` + `size:*`, or in one comment with numbered questions. Answer those
+# in a comment, then run this again (Actions tab, or take the label off and on).
+#
+# Substitute __PRODUCT_CONTEXT__ and __ROADMAP__ with paths in this repo, or ''.
+# The repo needs the CLAUDE_CODE_OAUTH_TOKEN secret.
+name: Claude groom
+
+on:
+  issues:
+    types: [labeled]
+  workflow_dispatch:
+    inputs:
+      issue:
+        description: "Issue number to groom"
+        required: true
+        type: number
+
+permissions: {}
+
+# One at a time: with a roadmap, every run writes to the same branch. A run for
+# some other label does nothing, so it stays out of the queue. `queue: max`
+# keeps every waiting run; the default would drop issues labelled in a burst.
+# (actionlint 1.7.12 does not know `queue` yet and reports it.)
+concurrency:
+  group: ${{ (github.event_name == 'workflow_dispatch' || github.event.label.name == 'needs-grooming') && 'claude-groom' || format('claude-groom-ignored-{0}', github.run_id) }}
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  groom:
+    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'needs-grooming'
+    # Never add id-token here: a model reads issue text in one of these jobs.
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    uses: kyleswiger/aws-reusable-workflows/.github/workflows/claude-groom.yml@v2
+    with:
+      # A number typed into the dispatch form arrives as a string, which a number input refuses.
+      issue-number: ${{ fromJSON(inputs.issue || github.event.issue.number) }}
+      product-context-path: '__PRODUCT_CONTEXT__'
+      roadmap-path: '__ROADMAP__'
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      # Optional. With it the roadmap PR starts its checks by itself.
+      FACTORY_PR_TOKEN: ${{ secrets.FACTORY_PR_TOKEN }}
