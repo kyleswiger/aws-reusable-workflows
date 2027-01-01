@@ -297,7 +297,9 @@ jobs:
               "acceptance": [{"criterion": "from the issue", "proof": "test name or command and result", "verified": true}],
               "unverified": ["anything you could not check"]
             }
-            List every acceptance criterion. Use "verified": false for one that you did not prove. When you stop:
+            List every acceptance criterion. Use "verified": true only if you saw the proof pass in this session. A
+            test that you wrote but that `verify.sh` does not run (look at its command) is not proof yet: use false,
+            and say in "unverified" which test still has to run and with which command. When you stop:
             {"status": "blocked", "reason": "..."}
             The reason is posted on the issue for the owner, who has not seen your session. Say what you need from them
             or what they must fix, with the exact command, file and error, and what you have finished already.

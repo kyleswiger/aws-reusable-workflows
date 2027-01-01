@@ -63,8 +63,9 @@ def make_body(issue: int, result: Result, verify: str, run_url: str) -> str:
             "The agent's own words:",
             common.quoted(result.summary, 4000),
             "## Acceptance criteria",
-            "As the agent reports them; nothing else has confirmed the proofs.\n\n"
-            + "\n".join(["| Criterion | Proof | Verified |", "|---|---|---|", *rows]),
+            "As the agent reports them. Only the commands under Verification were run apart from the agent, so a test "
+            "that they do not include has not been confirmed.\n\n"
+            + "\n".join(["| Criterion | Proof | Verified, says the agent |", "|---|---|---|", *rows]),
             "## Verification",
             checks,
             "## Not verified",
