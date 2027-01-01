@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.0.1](https://github.com/kyleswiger/aws-reusable-workflows/compare/v2.0.0...v2.0.1) (2027-01-01)
+
+
+### Bug Fixes
+
+* let the implement lane finish: absolute rules, clean verify environment ([#21](https://github.com/kyleswiger/aws-reusable-workflows/issues/21)) ([e35c52e](https://github.com/kyleswiger/aws-reusable-workflows/commit/e35c52ee31f380a7314031529f43ffd1b88129fd))
+
 ## [2.0.0](https://github.com/kyleswiger/aws-reusable-workflows/compare/v1.2.3...v2.0.0) (2027-01-01)
 
 
