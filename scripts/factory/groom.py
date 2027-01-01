@@ -81,7 +81,9 @@ _PATH = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*(?:/[A-Za-z0-9_.][A-Za-z0-9._-]*
 _LOGIN = re.compile(r"[A-Za-z0-9_-]{1,100}")
 # Who groomed, and which trusted comments it had read. Only believed in a comment by BOT.
 _RECEIPT = re.compile(r"\A<!-- factory-groom: ([0-9a-f]{16}) -->")
+# How an intake finds the issue it filed: the first lines of the body, each one whole.
 _FEEDBACK = re.compile(r"<!-- feedback-id: [A-Za-z0-9_-]{1,64} -->")
+_ALERT = re.compile(r"<!-- alert-to-issue: ?[0-9a-f]{8,64} -->")
 _SOURCE = re.compile(r"^\*\*Source:\*\*.*$", re.MULTILINE)
 _HIDDEN = re.compile(r"<!--.*?(?:-->|\Z)", re.DOTALL)  # GitHub hides all after an unclosed one
 # GitHub decodes entities before it looks for mentions, so this is an "@" too. The numbered
@@ -90,13 +92,17 @@ _AT = re.compile(r"@|&commat;?", re.IGNORECASE)
 _SECOND = re.compile(rf"(?<![A-Za-z0-9_]){SECOND}(?![A-Za-z0-9_])")
 # Spelled so that a secret scan of this file finds nothing.
 _CREDENTIAL = re.compile(
-    r"gh[oprsu]_[A-Za-z0-9]|github[_]pat_|A[KS]IA[A-Z0-9]{4}|sk[-]ant-|xox[abeoprs]-[A-Za-z0-9]"
+    r"gh[oprsu]_[A-Za-z0-9]|github[_]pat_|A[KS]IA[A-Z0-9]{4}|sk[-]ant-|(?:xox[a-z]|xapp)[-.][A-Za-z0-9]"
     r"|eyJ[A-Za-z0-9_-]{8,}\.eyJ|-----BEGIN"
 )
 # A link definition renders as nothing, so it can carry text that no reader sees.
 _LINK_DEFINITION = re.compile(r"^([ \t>*+-]*)(\[[^\]\n]*[^\]\s][^\]\n]*\]:)", re.MULTILINE)
 _FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
-_PLAIN = "\n\t\u200d"  # control and format characters that are fine; the last one joins emoji
+# What renders as nothing and has no format category: fillers, line separators, variation selectors.
+_BLANK = re.compile(
+    "[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2028\u2029\u2065\u2800\u3164\ufe00-\ufe0f\uffa0"
+    "\ufff0-\ufff8\U000e0000-\U000e0fff]"
+)
 _CHECKBOX = re.compile(r"^\s*[-*+] \[ \] +\S", re.MULTILINE)
 
 # The kinds of line that may be added to the roadmap, and what none of them may contain.
@@ -257,11 +263,16 @@ def _labels(issue: dict[str, Any]) -> set[str]:
 
 
 def _trusted(comments: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Comments by people the repository trusts. Bots can be made to repeat what others wrote."""
+    """Comments by people the repository trusts. Bots can be made to repeat what others wrote.
+
+    A repeated alarm is posted with a person's token, but nobody wrote it and it answers nothing.
+    """
     return [
         c
         for c in comments
-        if c["author_association"] in _TRUSTED and (c["user"] or {}).get("type") == "User"
+        if c["author_association"] in _TRUSTED
+        and (c["user"] or {}).get("type") == "User"
+        and not _is_alert(c["body"])
     ]
 
 
@@ -287,7 +298,43 @@ def _nothing_to_do(issue: dict[str, Any]) -> str | None:
 def _visible(text: str | None) -> str:
     """Without what GitHub hides from a reader."""
     shown = _HIDDEN.sub("", (text or "").replace("\r\n", "\n"))
-    return "".join(c for c in shown if c in _PLAIN or unicodedata.category(c) != "Cf").strip()
+    return "".join(c for i, c in enumerate(shown) if not _invisible(shown, i)).strip()
+
+
+def _invisible(text: str, i: int) -> bool:
+    """Whether a reader cannot see this character. Inside an emoji, two of them are normal."""
+    char = text[i]
+    if unicodedata.category(char) != "Cf" and not _BLANK.match(char):
+        return False
+    before, after = text[max(i - 1, 0) : i], text[i + 1 : i + 2]
+    if char == "\ufe0f":
+        return not _emoji(before)
+    if char == "\u200d":
+        return not (_emoji(before) or before == "\ufe0f") or not _emoji(after)
+    return True
+
+
+def _emoji(char: str) -> bool:
+    """Roughly: symbols, skin tones, and the characters that keycaps are made of."""
+    return bool(char) and (
+        unicodedata.category(char) in ("So", "Sm")
+        or "\U0001f3fb" <= char <= "\U0001f3ff"
+        or char in "#*0123456789\u203c\u2049\u3030\u303d"
+    )
+
+
+def _markers(body: str | None) -> list[str]:
+    """The intake markers that open a body, exactly as they were filed."""
+    found: list[str] = []
+    for line in (body or "").splitlines():
+        if not (_FEEDBACK.fullmatch(line) or _ALERT.fullmatch(line)):
+            break
+        found.append(line)
+    return list(dict.fromkeys(found))
+
+
+def _is_alert(body: str | None) -> bool:
+    return any(_ALERT.fullmatch(marker) for marker in _markers(body))
 
 
 def may_start(repo: str, event: str, actor: str, gh: Runner) -> bool:
@@ -400,6 +447,8 @@ def _issue_text(
 def _brief(config: Config, issue: dict[str, Any], fence: str) -> str:
     text = Path(__file__).with_name("groom-prompt.md").read_text(encoding="utf-8")
     shown = {"roadmap": config.roadmap, "context": config.context}
+    incident = _is_alert(issue["body"]) or "incident" in _labels(issue)
+    shown["incident"] = "yes" if incident else ""
     for name, wanted in shown.items():
         block = re.compile(rf"^\[\[{name}\]\]\n(.*?)^\[\[/{name}\]\]\n", re.DOTALL | re.MULTILINE)
         text = block.sub(lambda m, keep=bool(wanted): m[1] if keep else "", text)
@@ -409,7 +458,7 @@ def _brief(config: Config, issue: dict[str, Any], fence: str) -> str:
         "FENCE": fence,
         "ROADMAP": config.roadmap,
         "CONTEXT": config.context,
-        "FROM_A_USER": "yes" if _FEEDBACK.search(issue["body"] or "") else "no",
+        "FROM_A_USER": "yes" if any(map(_FEEDBACK.fullmatch, _markers(issue["body"]))) else "no",
     }
     return re.sub(r"\{\{([A-Z_]+)\}\}", lambda m: values[m[1]], text)
 
@@ -601,7 +650,9 @@ def _read(path: Path, limit: int) -> str:
 def clean(text: str, field: str) -> str:
     """Text that mentions nobody and hides nothing, or `Refused`."""
     text = text.replace("\r\n", "\n")
-    if any(unicodedata.category(c) in ("Cc", "Cf", "Cs") and c not in _PLAIN for c in text):
+    if any(unicodedata.category(c) in ("Cc", "Cs") and c not in "\n\t" for c in text) or any(
+        _invisible(text, i) for i in range(len(text))
+    ):
         raise Refused(f"{field} contains control or invisible characters")
     cleaned = text
     # Until nothing is left: removing one can put the next one together.
@@ -622,11 +673,11 @@ def clean(text: str, field: str) -> str:
 
 def check_sections(body: str) -> str:
     """The body if it has exactly the four sections, each with something in it."""
-    # The model may have copied these two; the originals are put back on top.
+    # The model may have copied these; the originals are put back on top.
     own = [
         line
         for line in body.split("\n")
-        if not line.startswith(("**Source:**", "&lt;!-- feedback-id:"))
+        if not line.startswith(("**Source:**", "&lt;!-- feedback-id:", "&lt;!-- alert-to-issue:"))
     ]
     found: dict[str, list[str]] = {"": []}
     current = fence = ""
@@ -812,7 +863,7 @@ def apply(config: Config, state: State, work: Path, *, root: Path, tools: Tools)
     # receipt is the very last thing: without it, the same run can simply be tried again.
     have, top = _labels(original), _top(original["body"] or "")
     _ensure_labels(config.repo, _wanted_labels(result, have), gh)
-    second = _create_second(config, result.second, top, "feedback" in have, gh)
+    second = _create_second(config, result.second, original, gh)
 
     def final(text: str) -> str:
         return _SECOND.sub(str(second), text) if second else text
@@ -834,7 +885,9 @@ def apply(config: Config, state: State, work: Path, *, root: Path, tools: Tools)
     if result.spec:
         spec = _effective(result.spec, have)
         body = _body(top, final(spec.body), spec, [final(q) for q in spec.questions])
-        _edit(config, have, spec_labels(spec), gh, title=final(spec.title), body=body)
+        # An alarm finds its open issue by the marker or, failing that, by the title.
+        title = "" if _is_alert(original["body"]) else final(spec.title)
+        _edit(config, have, spec_labels(spec), gh, title=title, body=body)
         parts.append(_verdict(spec))
         if second:
             parts.insert(0, f"Split in two. The other part is #{second}.")
@@ -930,18 +983,22 @@ def _edit(
     stale = {"needs-grooming", "groomed", "size:S", "size:M", "size:L"} & have - labels
     args = ["issue", "edit", str(config.issue), "--repo", config.repo]
     if title:
-        args += ["--title", title, "--body-file", "-"]
+        args += ["--title", title]
+    if body:
+        args += ["--body-file", "-"]
     args += _each("--add-label", labels - have) + _each("--remove-label", stale)
     gh(args, stdin=body)
 
 
 def _create_second(
-    config: Config, spec: Spec | None, top: str, is_feedback: bool, gh: Runner
+    config: Config, spec: Spec | None, original: dict[str, Any], gh: Runner
 ) -> int | None:
     if spec is None:
         return None
     spec = _effective(spec, set())
-    labels = spec_labels(spec) | ({"feedback"} if is_feedback else set())
+    labels = spec_labels(spec) | ({"feedback"} & _labels(original))
+    # An alarm belongs to one issue: the one it opened.
+    top = "" if _is_alert(original["body"]) else _top(original["body"] or "")
     _only_ours(labels)
     args = ["issue", "create", "--repo", config.repo, "--title", spec.title, "--body-file", "-"]
     printed = gh(
@@ -970,8 +1027,8 @@ def _comment(repo: str, issue: int, text: str, gh: Runner) -> None:
 
 
 def _top(original: str) -> str:
-    """The feedback marker and Source line of the issue as it was filed, if it has them."""
-    lines = list(dict.fromkeys(_FEEDBACK.findall(original)))
+    """The intake markers and Source line of the issue as it was filed, if it has them."""
+    lines = _markers(original)
     if source := _SOURCE.search(original):
         lines.append(_AT.sub("", source[0].strip()[:MAX_SOURCE]).replace("<!--", ""))
     return "\n".join(lines)

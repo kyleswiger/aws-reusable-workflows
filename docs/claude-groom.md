@@ -15,7 +15,10 @@ label (`agent:claude`, `agent:host`): that is a person's decision.
 | only needs an answer | untouched | `question`; `needs-grooming` off | the answer |
 
 - The body has Problem, Acceptance criteria, Out of scope, Verification, then a line with size and
-  risk, then Owner decisions. A `<!-- feedback-id: … -->` marker and a `**Source:**` line stay on top.
+  risk, then Owner decisions. The marker of an intake on the
+  first lines (`<!-- feedback-id: … -->`, `<!-- alert-to-issue:… -->`) and a `**Source:**` line stay on top.
+- An incident (an `alert-to-issue` marker or the label `incident`) gets criteria for an investigation. With
+  the marker it also keeps its title, and its repeated alerts do not count as comments by a person.
 - High risk is always size L. Only a person takes `risk:high` off an issue.
 - An issue that is really two is split. The second one is created with the same checks.
 - Missing labels are created. Existing ones keep their color.
@@ -43,6 +46,7 @@ again, say in a comment what should change.
 
 A workflow that files issues itself calls `claude-groom.yml` as a later job, since labels set with
 `GITHUB_TOKEN` start no workflows. With several issues, use a matrix with `max-parallel: 1`.
+`issue-number` has to be a number: wrap a job output, a matrix value or a dispatch input in `fromJSON(…)`.
 
 | Input | Default | |
 |---|---|---|

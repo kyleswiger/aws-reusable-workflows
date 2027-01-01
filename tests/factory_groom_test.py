@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import importlib.util
 import io
 import json
@@ -76,7 +77,12 @@ TOKENS = [
     "AKI" + "AIOSFODNN7EXAMPLE",
     "ASIA" + "IOSFODNN7" + "EXAMPLE",
     "sk-" + "ant-oat01-abc",
-    "xoxb" + "-123",
+    "ghs_" + "123456_eyJhbGciOi",
+    *(
+        "xox" + kind
+        for kind in ("b-123", "p-1", "a-2-3", "c-1", "d-x", "e." + "xox" + "p-1", "e-1-M")
+    ),
+    "xapp" + "-1-A0",
     "eyJ" + "hbGciOiJI.eyJ" + "zdWIi",
     "-----BEGIN" + " RSA PRIVATE KEY-----",
     # Only a token once the characters `clean` removes are gone.
@@ -733,6 +739,76 @@ class Outcomes(Bench):
         self.assertFalse((self.tmp / "ran").exists())
 
 
+class Incident(Bench):
+    """The format the alarm intake files, and how it looks for its open issue again."""
+
+    prepared = False
+    roadmap = ""
+    key = hashlib.sha256(b"CloudWatch alarm:api-5xx").hexdigest()[:32]
+    marker = f"<!-- alert-to-issue:{key} -->"
+    title = f"Incident: CloudWatch alarm api-5xx ({key[:8]})"
+    filed = f"{marker}\nOpened by the `alert-to-issue` Lambda.\n\n- **Reason:** `5 errors`"
+
+    def setUp(self) -> None:
+        super().setUp()
+        labels = ("incident", "needs-grooming")
+        self.gh.add(7, *labels, title=self.title, body=self.filed)
+
+    def test_the_alarm_still_finds_its_issue(self) -> None:
+        self.prepare()
+        forged = self.marker.replace(self.key, "0" * 32)
+        self.model({"issue.md": f"{forged}\n{BODY}", "b.md": BODY}, second=SECOND)
+        self.apply()
+        edit, body = self.edited()
+        self.assertEqual(body, f"{self.marker}\n\n{BODY}\n\n{SMALL}")
+        self.assertNotIn("--title", edit)
+        self.assertNotIn("incident", options(edit, "--remove-label"))
+        # Only one open issue may carry it.
+        self.assertNotIn("alert-to-issue", self.gh.write("issue", "create")[1])
+
+    def test_it_survives_grooming_again(self) -> None:
+        groomed = f"{self.marker}\r\n{MARKER}\r\n\r\n{BODY}"
+        self.gh.add(7, "incident", title=self.title, body=groomed)
+        self.prepare()
+        self.model()
+        self.apply()
+        self.assertTrue(self.edited()[1].startswith(f"{self.marker}\n{MARKER}\n\n## Problem"))
+
+    def test_a_marker_counts_only_on_its_own_line_at_the_top(self) -> None:
+        for body in (
+            f"Hello\n{self.marker}",
+            f"{self.marker} Hello",
+            f"> {self.marker}",
+            "<!-- alert-to-issue:nothex -->",
+            "<!-- other-marker:0123456789abcdef -->",
+        ):
+            with self.subTest(body):
+                self.gh.comments.clear()
+                self.gh.add(7, title=self.title, body=body)
+                self.prepare()
+                self.model()
+                self.apply()
+                edit, text = self.edited()
+                self.assertIn("--title", edit)
+                self.assertTrue(text.startswith("## Problem"))
+
+    def test_a_repeated_alarm_is_not_an_answer(self) -> None:
+        self.gh.comments[7] = [said(1, self.filed.replace("5 errors", "REPEATED"))]
+        self.prepare()
+        self.assertNotIn("REPEATED", (self.work / "in/issue.md").read_text())
+        self.model(questions=["Why?"])
+        self.apply()
+        self.gh.comments[7].append(said(2, self.filed))
+        self.assertIn("already groomed", self.try_prepare())
+
+    def test_the_brief_asks_for_an_investigation(self) -> None:
+        self.prepare()
+        self.assertIn("## An incident", (self.work / "in/brief.md").read_text())
+        self.gh.add(7, body=FILED)
+        self.prepare()
+        self.assertNotRegex((self.work / "in/brief.md").read_text(), r"(?i)incident|\[\[")
+
+
 class WithoutRoadmap(Bench):
     roadmap = ""
 
@@ -802,6 +878,23 @@ class HostileFiles(Bench):
             self.model()
             (self.out / "issue.md").write_bytes(data)
             self.refused()
+
+    def test_invisible_characters(self) -> None:
+        hidden = (
+            "\u200b\u00ad\u034f\u115f\u2028\u2029\u2060\u2800\u3164\ufe00\ufe0e\ufe0f\ufeff\uffa0"
+        )
+        for char in [*hidden, "\u200d", "\U000e0041", "\U000e0100", "\U000e01ef"]:
+            for text in (f"a{char}b", f"\N{SNOWMAN}{char}{char}b"):
+                with self.subTest(f"U+{ord(char):04X}"), self.assertRaisesRegex(Refused, "invis"):
+                    groom.clean(text, "x")
+            self.assertEqual(groom._visible(f"a{char}b"), "ab")
+
+    def test_emoji_are_fine(self) -> None:
+        # A check mark, a keycap, a woman technician with a skin tone, a rainbow flag.
+        flag = "\U0001f3f3\ufe0f\u200d\U0001f308"
+        text = f"\u2714\ufe0f 1\ufe0f\u20e3 \U0001f469\U0001f3fd\u200d\U0001f4bb {flag} caf\u00e9"
+        self.assertEqual(groom.clean(text, "x"), text)
+        self.assertEqual(groom._visible(text), text)
 
     def test_credentials_are_refused_everywhere(self) -> None:
         for token in TOKENS:
@@ -1147,6 +1240,16 @@ class CommandLine(Bench):
             {name: parts[1:] for name, parts in given.items()},
             {"gh": ["job", ""], "gh_pr": ["pr", ""], "git": ["", ""], "git_remote": ["pr", ""]},
         )
+
+
+class CallerTemplate(unittest.TestCase):
+    def test_the_issue_number_is_a_number_from_both_triggers(self) -> None:
+        """A dispatch input is a string, and GitHub refuses to start a call that passes it on."""
+        text = (HERE / "templates/callers/claude-groom.yml").read_text()
+        value = re.search(r"^ +issue-number: (.*)$", text, re.MULTILINE)
+        assert value
+        wanted = "${{ fromJSON(inputs.issue || github.event.issue.number) }}"
+        self.assertEqual(value[1], wanted)
 
 
 class Workflow(unittest.TestCase):

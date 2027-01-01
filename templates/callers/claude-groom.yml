@@ -39,7 +39,8 @@ jobs:
       pull-requests: write
     uses: kyleswiger/aws-reusable-workflows/.github/workflows/claude-groom.yml@v2
     with:
-      issue-number: ${{ inputs.issue || github.event.issue.number }}
+      # A number typed into the dispatch form arrives as a string, which a number input refuses.
+      issue-number: ${{ fromJSON(inputs.issue || github.event.issue.number) }}
       product-context-path: '__PRODUCT_CONTEXT__'
       roadmap-path: '__ROADMAP__'
     secrets:
