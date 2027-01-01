@@ -211,7 +211,7 @@ files and hold the write token. A person adds `agent:claude` and a person merges
 
 Callers to copy: `templates/callers/claude-groom.yml`, `templates/callers/claude-implement.yml`,
 `templates/callers/claude-code-review.yml`, and the issue form `templates/ISSUE_TEMPLATE/agent-task.yml`.
-Coming from v1 of `claude-implement.yml`? The caller changes: see "Migration" in its docs.
+Coming from v1 of `claude-implement.yml`? The caller changes: see "From v1 to v2" in its docs.
 
 ## Other workflows
 
