@@ -44,6 +44,8 @@ MAX_RESULT_BYTES = 64 * 1024
 PATCH = "change.patch"
 RESULT = "result.json"
 DELETIONS = "delete.txt"
+LAST_MESSAGE = "last-message.txt"
+MAX_EXECUTION_BYTES = 100 * 1024 * 1024
 OUT = common.OUT_DIR.encode()
 
 # Every way a patch or a report can be refused, as a reader of the issue sees it. The codes travel
@@ -62,7 +64,8 @@ REASONS = {
     "binary": "it contains a binary file or one that is not UTF-8 text",
     "hidden-text": "it adds characters that are invisible in a diff",
     "credential": "it adds something shaped like a credential",
-    "bad-result": "the agent's report is missing or malformed",
+    "no-report": "the agent ended without writing its report",
+    "bad-result": "the agent's report is malformed",
 }
 
 
@@ -350,32 +353,55 @@ def make_patch(root: Path, base: str, deleted: Sequence[bytes] = ()) -> bytes:
         )
 
 
-def pack(root: Path, base: str, out: Path, denied: Denied, max_lines: int) -> tuple[str, list[str], str]:
-    """Writes what the next jobs need. Returns the state, the reasons and the patch's digest."""
+def read_execution(path: str) -> tuple[str, list[str]]:
+    """The model's last message and the tools it was refused, from the action's log of the session."""
+    try:
+        messages = json.loads(read_file(Path(path), MAX_EXECUTION_BYTES)) if path else []
+        final = next(m for m in reversed(messages) if m.get("type") == "result")
+        denials = [json.dumps(d.get("tool_input"))[:300] for d in final.get("permission_denials") or []]
+        message = final.get("result")
+        return message if isinstance(message, str) else "", denials
+    except (Refused, ValueError, TypeError, AttributeError, StopIteration, RecursionError):
+        return "", []
+
+
+def pack(
+    root: Path, base: str, out: Path, denied: Denied, max_lines: int, execution: str = ""
+) -> tuple[str, list[str], str]:
+    """Writes what the next jobs need. Returns the state, the reasons and the patch's digest.
+
+    The patch is packed whatever the report says, so that work that stopped early is not lost.
+    """
     out.mkdir(parents=True)
+    message, denials = read_execution(execution)
+    if message:
+        (out / LAST_MESSAGE).write_text(message[:MAX_RESULT_BYTES // 4], encoding="utf-8", errors="replace")
+    for denial in denials:
+        print(f"Refused tool call: {denial}")
+
+    codes: list[str] = []
+    state, digest = "ready", ""
     try:
         report = read_file(root / common.OUT_DIR / RESULT, MAX_RESULT_BYTES)
         result = parse_result(report)
+        (out / RESULT).write_bytes(report)
+        state = "blocked" if result.status == "blocked" else "ready"
     except Refused as exc:
         print(f"::error::Refused: {exc}")
-        return "refused", ["bad-result"], ""
-    (out / RESULT).write_bytes(report)
-    if result.status == "blocked":
-        return "blocked", [], ""
+        codes = ["no-report" if "missing" in exc.codes else "bad-result"]
+
     try:
         patch = make_patch(root, base, read_deletions(root))
-    except Refused as exc:
-        print(f"::error::Refused: {exc}")
-        return "refused", exc.codes, ""
-    (out / PATCH).write_bytes(patch)
-    digest = hashlib.sha256(patch).hexdigest()
-    try:
+        if patch:
+            (out / PATCH).write_bytes(patch)
+        digest = hashlib.sha256(patch).hexdigest()
         checked = check(root, base, patch, denied, max_lines)
+        print(f"{len(checked.files)} files, {checked.lines} changed lines")
     except Refused as exc:
-        print(f"::error::Refused: {exc}")
-        return "refused", exc.codes, digest
-    print(f"{len(checked.files)} files, {checked.lines} changed lines")
-    return "ready", [], digest
+        if state != "blocked":
+            print(f"::error::Refused: {exc}")
+            codes += exc.codes
+    return ("refused" if codes else state), codes, digest
 
 
 def read_patch(directory: Path, digest: str) -> bytes:
@@ -393,7 +419,9 @@ def main(argv: list[str]) -> int:
     denied = Denied(os.environ.get("DENIED_PATHS", ""))
     max_lines = common.positive(common.env("MAX_DIFF_LINES"), "max-diff-lines")
     if argv == ["pack"]:
-        state, codes, digest = pack(root, base, directory, denied, max_lines)
+        state, codes, digest = pack(
+            root, base, directory, denied, max_lines, os.environ.get("EXECUTION_FILE", "")
+        )
         common.write_output(state=state, codes=",".join(codes), patch_sha256=digest)
         return 0
     if argv == ["apply"]:

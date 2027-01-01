@@ -162,6 +162,8 @@ jobs:
     env:
       # See implement_sandbox.sh. The job's GitHub token stays visible to the model's commands; it can only read.
       CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1"
+      # After a `cd`, the next command starts in the root of the repository again.
+      CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR: "1"
       BASH_DEFAULT_TIMEOUT_MS: "600000"
       BASH_MAX_TIMEOUT_MS: "1200000"
     outputs:
@@ -221,6 +223,7 @@ jobs:
         run: bash "$RUNNER_TEMP/factory/scripts/factory/implement_sandbox.sh"
 
       - name: Implement the issue
+        id: claude
         timeout-minutes: 75
         uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         with:
@@ -251,18 +254,33 @@ jobs:
                the work depends on, change nothing and report "blocked".
             3. Make the smallest change that meets the acceptance criteria. Give each criterion a test where one is
                possible. Change documentation that describes what you changed.
-            4. Run `bash .factory-out/verify.sh`, exactly so. It copies your change to a temporary folder, checks it
-               against the limits below and runs the commands that decide whether a pull request is opened. Run it
-               again after your last edit. Never delete, skip or weaken a test to make it pass. If you cannot make
-               it pass, report "blocked" and say what fails.
-            5. Look at `git status`, `git diff` and the files that the script lists. To delete or rename a file, also
+            4. Run `bash .factory-out/verify.sh`. It copies your change to a temporary folder, checks it against the
+               limits below and runs the commands that decide whether a pull request is opened. It prints the
+               command that failed and the end of the log, and names a file with the whole log. Run it again after
+               your last edit. Never delete, skip or weaken a test to make it pass.
+            5. If it fails in something you did not touch, run `bash .factory-out/verify.sh --base`, which does the
+               same without your change.
+               - It fails in the same way: not your change's fault. Finish the work and report "done", and put the
+                 failing command, the error and what you think causes it in "unverified". A clean runner runs the
+                 commands again and decides.
+               - It passes: your change causes the failure. Fix it, or report "blocked".
+            6. Look at `git status`, `git diff` and the files that the script lists. To delete or rename a file, also
                one that only your work needed, write its path to `.factory-out/delete.txt`, one file or folder per
                line. Your shell cannot delete it.
-            6. Write `.factory-out/result.json`. Except for delete.txt, leave the rest of that folder alone.
+            7. Always end by writing `.factory-out/result.json`, also when you stop early. Without it your work is
+               lost. Except for delete.txt, leave the rest of that folder alone.
 
-            Your shell runs in a sandbox. In the root of the repository, package.json, lock files and scripts/ are
-            read-only for it: change them with Edit and Write. Installing packages there fails; the script does it in
-            its own folder. Files named .bashrc, .gitconfig and the like that `git status` shows are not real.
+            Your shell:
+            - Give one command per call, not joined with `;` or `&&`, without `cd` and without variables. Joined
+              commands are often refused, and a refusal costs you a turn. Paths start at the root of the repository,
+              where every command begins. A pipe into grep, head or tail is fine.
+            - Read-only commands such as grep, find and `sed -n` work, in the repository only. Prefer Read, Grep and
+              Glob.
+            - It runs in a sandbox. In the root of the repository, package.json, lock files and scripts/ are read-only
+              for it: change them with Edit and Write. Packages are not installed in the working tree, and installing
+              them in its root fails, so type checks and builds fail there too. The script installs them in its own
+              folder; use it instead.
+            - Files named .bashrc, .gitconfig and the like that `git status` shows are not real.
 
             A script refuses the whole change, and the work is lost, if it:
             - has more than ${{ inputs.max-diff-lines }} added plus removed lines. If the issue cannot be done within that, report "blocked";
@@ -280,7 +298,9 @@ jobs:
               "unverified": ["anything you could not check"]
             }
             List every acceptance criterion. Use "verified": false for one that you did not prove. When you stop:
-            {"status": "blocked", "reason": "what is missing and who can supply it"}
+            {"status": "blocked", "reason": "..."}
+            The reason is posted on the issue for the owner, who has not seen your session. Say what you need from them
+            or what they must fix, with the exact command, file and error, and what you have finished already.
           claude_args: |
             --model ${{ inputs.model }}
             --max-turns ${{ inputs.max-turns }}
@@ -288,21 +308,25 @@ jobs:
             --strict-mcp-config
             --tools "${{ steps.input.outputs.tools }}"
             --allowedTools "${{ steps.input.outputs.allowed }}"
-            --disallowedTools "Read(//proc/**),Edit(./.git/**),Edit(./.github/**),Edit(./.claude/**),Edit(./.factory-out/verify.sh),Edit(./.factory-out/verify.json)"
+            --disallowedTools "${{ steps.input.outputs.denied }}"
 
       # `codes` and `state` come from this machine, so open-pr looks them up in its own list.
+      # Also after a run that used up its turns: the job still fails, but the work is kept.
       - name: Pack the patch and the report
         id: pack
+        if: success() || steps.claude.outcome == 'failure'
         env:
+          EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
           BASE_SHA: ${{ needs.gate.outputs.base_sha }}
           FACTORY_DIR: ${{ runner.temp }}/factory-result
         run: /usr/bin/python3 -I "$RUNNER_TEMP/factory/scripts/factory/implement_patch.py" pack
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: success() || steps.claude.outcome == 'failure'
         with:
           name: factory-result
           path: ${{ runner.temp }}/factory-result
-          if-no-files-found: ignore # a refused report leaves nothing
+          if-no-files-found: ignore # without a report, a change or a message
           overwrite: true # a re-run replaces the earlier attempt's result
           retention-days: 14
 
@@ -359,7 +383,7 @@ jobs:
         if: inputs.verify != ''
         env:
           VERIFY: ${{ inputs.verify }}
-        run: bash -eo pipefail -c "$VERIFY"
+        run: /usr/bin/python3 -IB "$RUNNER_TEMP/factory/scripts/factory/implement_try.py" run
 
   # Holds the write token, so it runs no model and nothing from the caller's repository or the patch.
   open-pr:
@@ -385,8 +409,8 @@ jobs:
           persist-credentials: false
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: needs.implement.result == 'success'
-        continue-on-error: true # the script reports a missing result
+        if: needs.implement.result != 'skipped'
+        continue-on-error: true # there may be none; the script reports that
         with:
           name: factory-result
           path: ${{ runner.temp }}/factory-result

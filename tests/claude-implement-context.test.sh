@@ -68,7 +68,10 @@ check "random marker emitted"         grep -qE '^marker=ISSUE-[0-9a-f]{24}$' "$W
 check "extra tools are allowed"       grep -qE '^allowed=.*,Bash\(mix test:\*\),WebFetch$' "$WORK/out"
 check "extra tools exist"             grep -qx 'tools=Read,Glob,Grep,Edit,Write,Bash,WebFetch' "$WORK/out"
 check "verify command given to the model" test "$(jq -r .verify "$WORK/repo/.factory-out/verify.json")" = "$verify"
-check "verify script runs implement_try.py" grep -qx "exec /usr/bin/python3 -IB .*/implement_try.py" "$WORK/repo/.factory-out/verify.sh"
+check "verify script runs implement_try.py" grep -qxF "exec /usr/bin/python3 -IB $ROOT/scripts/factory/implement_try.py try $WORK/repo \"\$@\"" "$WORK/repo/.factory-out/verify.sh"
+check "token is not passed on to the command" lacks "GH_TOKEN" "$(cat "$WORK/repo/.factory-out/verify.json")"
+check "edits are allowed by absolute path" grep -qF "Edit(/$WORK/repo/**)" <(grep '^allowed=' "$WORK/out")
+check "denied edits are by absolute path"  grep -qF "Edit(/$WORK/repo/.github/**)" <(grep '^denied=' "$WORK/out")
 
 jq -n '"x" * 150000' > "$WORK/big.json"
 ctx=$(run_step "$WORK/big.json")
