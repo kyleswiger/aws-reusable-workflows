@@ -34,9 +34,12 @@ These job names appear in status checks. Renaming one is a breaking change.
 
 The model runs the same command through `.factory-out/verify.sh`, in a copy of its change outside the working tree
 ([`implement_try.py`](../scripts/factory/implement_try.py)). There is no `sudo` and no Docker there, so a command that
-needs either passes only in `verify`.
+needs either passes only in `verify`. In both places the command gets the environment of a fresh runner step and a home
+folder of its own, without this workflow's variables and without empty ones. Set what it needs in the command itself.
 
 Inputs and defaults are described in the workflow file.
+In `extra-allowed-tools`, avoid rules with a relative path such as `Edit(./x/**)`: they follow the `cd` of the model's
+shell.
 
 ### Before you add the label
 
@@ -50,15 +53,16 @@ lock file in the root.
 
 ## When there is no pull request
 
-Every such run removes the build label and leaves one comment. Fix the cause and add the label again.
+Every such run removes the build label and leaves one comment. Fix the cause and add the label again. If the agent got
+as far as changing something, the comment says how to download that change; it is kept for 14 days.
 
 | The comment says | Run | Cause |
 |---|---|---|
 | Not building this issue | green | No write access, `needs-grooming`, `size:L`, `risk:high`, too many open agent PRs, a closed issue, or the agent's branch still exists |
-| The agent stopped | green | The spec lacks something; the comment has the agent's question |
+| The agent stopped | green | The comment has the agent's question, or what it says must be fixed |
 | The agent did not finish | red | Error, timeout, or `max-turns` reached |
-| The result was refused | red | The patch broke a rule below. File names are in the log of the `implement` job |
-| `verify` did not pass | red | See that job's log. The patch stays in the artifact `factory-result` for 14 days |
+| The result was refused | red | The patch broke a rule below, or the agent left no report. File names and refused tool calls are in the log of the step `Pack the patch and the report` |
+| `verify` did not pass | red | The end of that job's log names the command that failed. The comment has what the agent had noted, such as a failure that is there without its change too |
 | The pull request could not be opened | red | Token or setting; see step 4 |
 | This run failed before it was finished | red | GitHub's API or a download failed. See the log |
 

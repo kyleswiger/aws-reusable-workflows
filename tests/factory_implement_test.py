@@ -84,8 +84,8 @@ class Case(unittest.TestCase):
         self.output.touch()
         cwd = os.getcwd()
         self.addCleanup(os.chdir, cwd)
-        self.log = io.StringIO()
-        redirect = contextlib.redirect_stdout(self.log)
+        self.stdout = io.StringIO()
+        redirect = contextlib.redirect_stdout(self.stdout)
         redirect.__enter__()
         self.addCleanup(redirect.__exit__, None, None, None)
 
@@ -247,6 +247,76 @@ class ContextTest(unittest.TestCase):
 
     def test_hidden_characters_are_removed(self) -> None:
         self.assertEqual(context.strip_hidden("a\u202eb\U000e0041c<!-- x -->d"), "abcd")
+
+
+class RulesTest(unittest.TestCase):
+    """Relative rules cost the first live run its report: they follow the shell's `cd`."""
+
+    ROOT = Path("/home/runner/work/app/app")
+
+    def test_every_path_is_absolute(self) -> None:
+        allowed, denied = context.permission_rules(self.ROOT)
+        paths = [rule for rule in [*allowed, *denied] if re.match(r"(Read|Edit|Write|Glob|Grep)\(", rule)]
+        self.assertGreater(len(paths), 7)
+        for rule in paths:
+            self.assertRegex(rule, r"^\w+\(//(home/runner/work/app/app|proc)/")
+        self.assertIn("Edit(//home/runner/work/app/app/**)", allowed)
+        for path in (".git/**", ".github/**", ".claude/**", ".factory-out/verify.sh", ".factory-out/verify.json"):
+            self.assertIn(f"Edit(//home/runner/work/app/app/{path})", denied)
+
+    def test_the_workflow_uses_them(self) -> None:
+        self.assertIn('--allowedTools "${{ steps.input.outputs.allowed }}"', WorkflowTest.TEXT)
+        self.assertIn('--disallowedTools "${{ steps.input.outputs.denied }}"', WorkflowTest.TEXT)
+        self.assertIn('CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR: "1"', WorkflowTest.TEXT)
+        self.assertNotRegex(WorkflowTest.CODE, r"(Read|Edit|Write)\(\./")
+
+    def test_verify_script_by_either_path(self) -> None:
+        allowed, _ = context.permission_rules(self.ROOT)
+        for folder in ("", "/home/runner/work/app/app/"):
+            for flag in ("", " --base"):
+                self.assertIn(f"Bash(bash {folder}.factory-out/verify.sh{flag})", allowed)
+
+
+class EnvironmentTest(Case):
+    def test_only_what_a_fresh_step_has(self) -> None:
+        source = {
+            "PATH": "/usr/bin", "LANG": "C.UTF-8", "CI": "true", "pythonLocation": "/opt/python", "JAVA_HOME_17_X64": "/j",
+            "RUNNER_TOOL_CACHE": "/opt", "GITHUB_REPOSITORY": "me/app", "GITHUB_SHA": "abc", "Python3_ROOT_DIR": "/opt/python",
+            # exported by claude-code-action, empty and not
+            "AWS_REGION": "", "AWS_ACCESS_KEY_ID": "", "ANTHROPIC_MODEL": "x", "CLAUDECODE": "1", "GOROOT_1": "",
+            # tokens, and this workflow's own variables
+            "GH_TOKEN": "t", "GITHUB_TOKEN": "t", "ACTIONS_RUNTIME_TOKEN": "t", "REPO": "me/app", "ISSUE": "7", "VERIFY": "x",
+            "GITHUB_OUTPUT": "/home/runner/read-only", "RUNNER_TEMP": "/home/runner/work/_temp", "GIT_CONFIG_COUNT": "1",
+        }  # fmt: skip
+        found = attempt.environment(source, self.dir / "work", self.dir / "tree")
+        self.assertEqual(
+            set(found),
+            {"PATH", "LANG", "CI", "pythonLocation", "JAVA_HOME_17_X64", "RUNNER_TOOL_CACHE", "GITHUB_REPOSITORY", "GITHUB_SHA",
+             "Python3_ROOT_DIR", "HOME", "TMPDIR", "RUNNER_TEMP", "GITHUB_WORKSPACE", *attempt._FILE_COMMANDS},
+        )  # fmt: skip
+        self.assertFalse([name for name, value in found.items() if not value])
+        for name in attempt._FILE_COMMANDS:
+            self.assertTrue(Path(found[name]).is_relative_to(self.dir))
+            self.assertTrue(os.access(found[name], os.W_OK))
+        self.assertEqual(found["GITHUB_WORKSPACE"], str(self.dir / "tree"))
+
+    def run_job(self, verify: str) -> tuple[int, str]:
+        """The step of the `verify` job."""
+        done = subprocess.run(
+            [sys.executable, "-IB", str(ROOT / "scripts/factory/implement_try.py"), "run"],
+            cwd=self.dir, capture_output=True, encoding="utf-8", check=False,
+            env={**os.environ, "VERIFY": verify, "REPO": "me/app", "AWS_REGION": "", "TMPDIR": str(self.dir)},
+        )  # fmt: skip
+        return done.returncode, done.stdout
+
+    def test_verify_job(self) -> None:
+        code, text = self.run_job('echo "repo=${REPO-unset} region=${AWS_REGION-unset}"; echo x >> "$GITHUB_OUTPUT"; pwd')
+        self.assertEqual((code, text), (0, f"repo=unset region=unset\n{self.dir}\n"))
+        code, text = self.run_job("true && (cd / && test -e no-such-file) && echo NEXT")
+        self.assertEqual(code, 1)
+        self.assertEqual(text, '::error::The verify command failed with exit 1 at: "test -e no-such-file"\n')
+        self.assertEqual(self.run_job("false | true")[0], 1)
+        self.assertEqual(self.run_job("false\necho NEXT"), (1, '::error::The verify command failed with exit 1 at: "false"\n'))
 
 
 # --- the patch -------------------------------------------------------------------------------
@@ -513,16 +583,19 @@ class PatchTest(Case):
         self.write("node_modules/x.js", "x\n")
         self.assertEqual(self.check(patches.make_patch(self.root, self.base)).files, [".gitignore"])
 
-    def attempt(self, verify: str, denied: str = DENIED) -> tuple[int, str]:
-        """`bash .factory-out/verify.sh` as the model runs it."""
-        settings = {"verify": verify, "base": self.base, "denied": denied, "max_lines": 600}
+    def attempt(self, verify: str, *flags: str, root: Path | None = None) -> tuple[int, str]:
+        """`bash .factory-out/verify.sh` as the model runs it, from somewhere in the repository."""
+        settings = {"verify": verify, "base": self.base, "denied": DENIED, "max_lines": 600, "env": {"PATH": os.environ["PATH"]}}
         self.write(f"{common.OUT_DIR}/{attempt.SETTINGS}", json.dumps(settings))
         done = subprocess.run(
-            [sys.executable, "-IB", str(ROOT / "scripts/factory/implement_try.py")],
-            cwd=self.root, capture_output=True, encoding="utf-8", check=False,
-            env={**os.environ, "TMPDIR": str(self.dir), "GH_TOKEN": "job-token", "ACTIONS_RUNTIME_TOKEN": "x"},
+            [sys.executable, "-IB", str(ROOT / "scripts/factory/implement_try.py"), "try", str(self.root), *flags],
+            cwd=self.root / ".github", capture_output=True, encoding="utf-8", check=False,
+            env={**os.environ, "TMPDIR": str(self.dir), "GH_TOKEN": "job-token", "AWS_REGION": "", "GITHUB_OUTPUT": "/proc/1/x"},
         )  # fmt: skip
         return done.returncode, done.stdout + done.stderr
+
+    def log(self, name: str = "verify.log") -> str:
+        return (self.root / common.OUT_DIR / name).read_text()
 
     def test_try_runs_in_a_copy(self) -> None:
         self.write("src/app.py", "changed\n")
@@ -530,13 +603,34 @@ class PatchTest(Case):
         self.write(f"{common.OUT_DIR}/delete.txt", "README.md\n")
         code, text = self.attempt(
             "grep -x changed src/app.py && test -f new.txt && test ! -e README.md && git log -1 --format=%s "
-            '&& mkdir node_modules && echo "token=$GH_TOKEN$ACTIONS_RUNTIME_TOKEN." && echo "$HOME"'
+            '&& mkdir node_modules && echo "token=${GH_TOKEN-unset} region=${AWS_REGION-unset}" && echo "$HOME" '
+            '&& echo a=b >> "$GITHUB_OUTPUT" && cat "$GITHUB_OUTPUT"'
         )
         self.assertEqual(code, 0, text)
-        self.assertIn("token=.\n", text)
-        self.assertIn(str(self.dir / "factory-verify" / "home"), text)
+        self.assertRegex(text, r"^3 changed files, .*\nPASSED in \d+ s\. Full log: \.factory-out/verify\.log\n$")
+        self.assertIn("token=unset region=unset\n", self.log())
+        self.assertIn(str(self.dir / "factory-verify" / "home"), self.log())
+        self.assertIn("a=b\n", self.log())
         self.assertFalse((self.root / "node_modules").exists())
-        self.assertEqual(self.attempt("exit 3")[0], 3)
+        self.assertNotIn(common.OUT_DIR.encode(), patches.make_patch(self.root, self.base))
+
+    def test_try_failure_is_short_and_names_the_step(self) -> None:
+        self.write("src/app.py", "changed\n")
+        code, text = self.attempt("seq 5000 && (cd src && bash -c 'echo \x1b[31mBAD; exit 3') && echo NEXT")
+        self.assertEqual(code, 3)
+        self.assertIn("exit 3, at: bash -c 'echo \x1b[31mBAD; exit 3'", text)
+        self.assertIn("\n5000\nBAD", text)
+        self.assertLess(len(text.splitlines()), 40)
+        self.assertEqual(len(self.log().splitlines()), 5001)
+
+    def test_try_base_leaves_the_change_out(self) -> None:
+        self.write("src/app.py", "changed\n")
+        check = "grep -x two src/app.py"
+        self.assertEqual(self.attempt(check)[0], 1)
+        code, text = self.attempt(check, "--base")
+        self.assertEqual(code, 0, text)
+        self.assertIn("two", self.log("verify-base.log"))
+        self.assertEqual(self.attempt(check, "--nonsense")[0], 2)
 
     def test_try_reports_a_refusal_and_runs_nothing(self) -> None:
         self.write("main.tf", "x\n")
@@ -544,16 +638,18 @@ class PatchTest(Case):
         self.assertEqual(code, 1)
         self.assertIn("agents may not change", text)
         self.assertIn("main.tf", text)
-        self.assertNotIn("RAN", text)
+        self.assertFalse((self.root / common.OUT_DIR / "verify.log").exists())
 
     # The `pack` and `apply` commands, one after the other as in two jobs.
 
-    def pack(self, report: object = None) -> dict[str, str]:
+    def pack(self, report: object = None, execution: str = "") -> dict[str, str]:
         done = {"status": "done", "title": "feat: x", "summary": "s", "acceptance": []}
-        self.write(f"{common.OUT_DIR}/result.json", json.dumps(report or done))
+        if report != "absent":
+            self.write(f"{common.OUT_DIR}/result.json", json.dumps(report or done))
         self.environ(
-            BASE_SHA=self.base, FACTORY_DIR=str(self.dir / "result"), DENIED_PATHS=DENIED, MAX_DIFF_LINES="600"
-        )
+            BASE_SHA=self.base, FACTORY_DIR=str(self.dir / "result"), DENIED_PATHS=DENIED, MAX_DIFF_LINES="600",
+            EXECUTION_FILE=execution,
+        )  # fmt: skip
         os.chdir(self.root)
         self.assertEqual(patches.main(["pack"]), 0)
         return self.outputs()
@@ -585,11 +681,39 @@ class PatchTest(Case):
         out = self.pack()
         self.assertEqual((out["state"], out["codes"]), ("refused", "denied-path"))
 
-    def test_pack_blocked(self) -> None:
+    def test_pack_blocked_keeps_the_work(self) -> None:
+        self.write("src/app.py", "changed\n")
+        out = self.pack({"status": "blocked", "reason": "which colour?"})
+        self.assertEqual((out["state"], out["codes"]), ("blocked", ""))
+        self.assertIn(b"+changed", (self.dir / "result" / patches.PATCH).read_bytes())
+
+    def test_pack_blocked_without_a_change(self) -> None:
         self.assertEqual(self.pack({"status": "blocked", "reason": "which colour?"})["state"], "blocked")
+        self.assertFalse((self.dir / "result" / patches.PATCH).exists())
+
+    def test_pack_without_a_report_keeps_the_work_and_the_last_message(self) -> None:
+        self.write("src/app.py", "changed\n")
+        session = [
+            {"type": "assistant"},
+            {"type": "result", "result": "I could not write the report.",
+             "permission_denials": [{"tool_name": "Write", "tool_input": {"file_path": "/x\n::error::y"}}]},
+        ]  # fmt: skip
+        (self.dir / "session.json").write_text(json.dumps(session))
+        out = self.pack("absent", execution=str(self.dir / "session.json"))
+        self.assertEqual((out["state"], out["codes"]), ("refused", "no-report"))
+        self.assertEqual((self.dir / "result" / patches.LAST_MESSAGE).read_text(), "I could not write the report.")
+        self.assertIn(b"+changed", (self.dir / "result" / patches.PATCH).read_bytes())
+        self.assertIn("Refused tool call:", self.stdout.getvalue())
+        self.assertNotIn("\n::error::y", self.stdout.getvalue())
+
+    def test_pack_with_an_unusable_session_log(self) -> None:
+        for text in ("", "[]", "{}", "[1]", '[{"type": "result", "result": 5}]', "[" * 100_000):
+            (self.dir / "session.json").write_text(text)
+            self.assertEqual(patches.read_execution(str(self.dir / "session.json")), ("", []))
+        self.assertEqual(patches.read_execution(str(self.dir / "absent")), ("", []))
 
     def test_pack_bad_report(self) -> None:
-        self.assertEqual(self.pack({"status": "great"})["codes"], "bad-result")
+        self.assertEqual(self.pack({"status": "great"})["codes"], "bad-result,empty")
 
 
 class ResultTest(Case):
@@ -707,7 +831,7 @@ class OpenPrTest(Case):
     def run_job(self, **changes: str) -> int:
         self.environ(
             **{
-                "REPO": "me/app", "ISSUE": "7", "BRANCH_PREFIX": "agent/issue-", "RUN_URL": "https://run", "RUN_ID": "55",
+                "REPO": "me/app", "ISSUE": "7", "BRANCH_PREFIX": "agent/issue-", "RUN_URL": "https://run", "RUN_ID": "53167875527",
                 "GITHUB_SERVER_URL": f"file://{self.dir}", "GH_TOKEN": "job-token", "FACTORY_PR_TOKEN": "pr-token",
                 "BASE_SHA": self.base, "DEFAULT_BRANCH": "main", "PATCH_SHA256": self.digest, "IMPLEMENT_RESULT": "success",
                 "STATE": "ready", "CODES": "", "VERIFY_RESULT": "success", "VERIFY": "pytest -q", "DENIED_PATHS": DENIED,
@@ -765,6 +889,20 @@ class OpenPrTest(Case):
                 self.api.writes.clear()
                 self.assertEqual(self.run_job(VERIFY_RESULT=result), 1)
                 self.assert_no_pr("the `verify` job did not pass")
+                self.assertIn("gh run download 53167875527 -R me/app -n factory-result", self.api.comments()[0])
+
+    def test_verify_failed_with_notes(self) -> None:
+        self.put(b"x", {**self.REPORT, "unverified": ["pytest fails without my change too @kyle"]})
+        self.assertEqual(self.run_job(VERIFY_RESULT="failure"), 1)
+        self.assert_no_pr("> - pytest fails without my change too @\u200bkyle")
+
+    def test_no_report(self) -> None:
+        (self.result / patches.RESULT).unlink()
+        (self.result / patches.LAST_MESSAGE).write_text("Write was denied.\n## Closes #3 <b>")
+        self.assertEqual(self.run_job(STATE="refused", CODES="no-report", VERIFY_RESULT="skipped"), 1)
+        self.assert_no_pr("ended without writing its report")
+        self.assertIn("\n> Write was denied.\n> ## Closes #\u200b3 <\u200bb>", self.api.comments()[0])
+        self.assertIn("git apply change.patch", self.api.comments()[0])
 
     def test_agent_did_not_finish(self) -> None:
         self.assertEqual(self.run_job(IMPLEMENT_RESULT="failure", STATE="", VERIFY_RESULT="skipped"), 1)

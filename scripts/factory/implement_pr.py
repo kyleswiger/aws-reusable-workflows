@@ -133,6 +133,15 @@ def explain(codes: list[str]) -> str:
     return "\n".join(f"- {reason}" for reason in known) or "- the result was refused"
 
 
+def last_words(directory: Path) -> str:
+    """The agent's closing message, for when there is no report to quote."""
+    try:
+        text = patches.read_file(directory / patches.LAST_MESSAGE, patches.MAX_RESULT_BYTES).decode("utf-8", "replace")
+    except Refused:
+        return ""
+    return f"\n\nIts last message:\n\n{common.quoted(text, 3000)}" if text.strip() else ""
+
+
 def main(api: Api | None = None, pr_api: Api | None = None) -> int:
     repo, run_url = common.env("REPO"), common.env("RUN_URL")
     issue = common.issue_number(common.env("ISSUE"))
@@ -145,11 +154,17 @@ def main(api: Api | None = None, pr_api: Api | None = None) -> int:
     pr_token = os.environ.get("FACTORY_PR_TOKEN") or token
     api = api or common.github(token)
     pr_api = pr_api or common.github(pr_token)
+    run_id = re.sub(r"[^0-9]", "", common.env("RUN_ID"))
     label = os.environ.get("BUILD_LABEL") or common.BUILD_LABEL
 
     def stop(why: str, code: int = 1) -> int:
         """No pull request. Without the label, adding it again is what starts the next attempt."""
         common.remove_label(api, repo, issue, label)
+        if os.path.lexists(directory / patches.PATCH):
+            why += (
+                "\n\nThe agent's change is kept for 14 days. It was not accepted, so read it before you use it: "
+                f"`gh run download {run_id} -R {repo} -n factory-result`, then `git apply {patches.PATCH}`."
+            )
         common.comment(
             api, repo, issue, f"No pull request was opened. {why}\n\n[Run]({run_url}). To try again, add the build label again."
         )
@@ -159,28 +174,32 @@ def main(api: Api | None = None, pr_api: Api | None = None) -> int:
         if implemented != "success":
             return stop(
                 "The agent did not finish: it failed, ran out of turns or time, or was cancelled. If it ran out "
-                "of turns, split the issue or raise `max-turns`."
+                "of turns, split the issue or raise `max-turns`." + last_words(directory)
             )
         if state == "blocked":
             result = patches.parse_result(patches.read_file(directory / patches.RESULT, patches.MAX_RESULT_BYTES))
             return stop(
-                "The agent stopped because something is missing. Answer it in the issue text. In its own words:\n\n"
-                + common.quoted(result.reason, 2000),
+                "The agent stopped and needs something. Answer it in the issue text, or fix what it names. In its own "
+                "words:\n\n" + common.quoted(result.reason, 3000),
                 code=0,
             )
         if state != "ready":
             codes = os.environ.get("CODES", "").split(",")
-            return stop(f"The result was refused:\n\n{explain(codes)}\n\nFile names are in the log of the `implement` job.")
-        if verified != "success":
+            words = last_words(directory) if {"no-report", "bad-result"} & set(codes) else ""
             return stop(
-                "The change was written, but the `verify` job did not pass. Its log says what failed. The patch is "
-                f"kept for 14 days: `gh run download {common.issue_number(common.env('RUN_ID'))} -R {repo} -n factory-result`, "
-                f"then `git apply {patches.PATCH}`."
+                f"The result was refused:\n\n{explain(codes)}\n\nFile names and refused tool calls are in the log of "
+                f"the step `Pack the patch and the report`.{words}"
             )
-
         result = patches.parse_result(patches.read_file(directory / patches.RESULT, patches.MAX_RESULT_BYTES))
         if result.status != "done":
             raise Refused(("bad-result", ""))
+        if verified != "success":
+            notes = "\n".join(f"- {item}" for item in result.unverified)
+            return stop(
+                "The change was written, but the `verify` job did not pass. The end of its log names the command that "
+                "failed." + (f" The agent had noted:\n\n{common.quoted(notes, 3000)}" if notes else "")
+            )
+
         server = os.environ.get("GITHUB_SERVER_URL") or "https://github.com"
         url = open_pull_request(
             api=pr_api,
