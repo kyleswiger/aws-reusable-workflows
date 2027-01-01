@@ -319,7 +319,7 @@ def _emoji(char: str) -> bool:
     return bool(char) and (
         unicodedata.category(char) in ("So", "Sm")
         or "\U0001f3fb" <= char <= "\U0001f3ff"
-        or char in "#*0123456789\u203c\u2049\u3030\u303d"
+        or char in "#*0123456789\u203c\u2049\u2139\u3030\u303d"
     )
 
 

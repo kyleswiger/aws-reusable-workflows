@@ -50,7 +50,11 @@ jobs:
           show_full_output: true
           # --comment is required. Without it the plugin prints the review to the
           # runner's stdout and explicitly stops before posting anything.
-          prompt: '/code-review:code-review --comment https://github.com/${{ github.repository }}/pull/${{ github.event.pull_request.number }}'
+          # The plugin skips pull requests it takes for automated ones. Here those are the ones that need a review most.
+          prompt: >-
+            /code-review:code-review --comment https://github.com/${{ github.repository }}/pull/${{ github.event.pull_request.number }}
+            Always do the full review: a pull request opened by github-actions[bot] holds code that an agent wrote.
+            Do not skip it as automated or trivial. Skip only if this exact head commit already has your review.
           # --allowedTools REPLACES the default allowlist, so this must be a
           # superset of everything the review needs. Two groups matter:
           #   - posting: the inline-comment MCP tool + `gh pr comment`. Neither is
